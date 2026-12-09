@@ -1,0 +1,22 @@
+{
+  "date": "2026-12-09",
+  "method": "LCEDA MCP read-only JLCEDA netlists; compare by designator+pin number; empty net normalized to empty string",
+  "project": "eDRAM-bonding-1x32",
+  "project_uuid": "7808722ab34b4227a35569f1953a9968",
+  "board": "母版_1x32",
+  "pcb_uuid": "fc8083d84aa379d6",
+  "schematic_component_count": 163,
+  "pcb_component_count": 161,
+  "common_pin_count": 720,
+  "net_differences": [],
+  "schematic_only_components": [
+    "U38",
+    "U39"
+  ],
+  "ratlines": {
+    "status": "active",
+    "total": 0,
+    "hasMore": false
+  },
+  "scope_limit": "Not a full DRC or electrical/timing/bench validation; proposed FPGA pin plan is not an existing harness."
+}
