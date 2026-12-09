@@ -1,0 +1,24 @@
+`default_nettype none
+module reset_sync(input wire clk, async_ok, output wire rst_n);
+  (* ASYNC_REG="TRUE" *) logic [2:0] release_q;
+  always_ff @(posedge clk or negedge async_ok)
+    if(!async_ok) release_q<=0; else release_q<={release_q[1:0],1'b1};
+  assign rst_n=release_q[2];
+endmodule
+module clock_reset(input wire sys_clk_p,sys_clk_n,rst_n,
+  output wire clk_ctrl,clk_adc,rst_ctrl_n,rst_adc_n,adc_clk_out);
+  wire clk_in,fb,fb_buf,ctrl_raw,adc_raw,locked;
+  IBUFDS u_input(.I(sys_clk_p),.IB(sys_clk_n),.O(clk_in));
+  MMCME4_BASE #(.CLKIN1_PERIOD(5.0),.DIVCLK_DIVIDE(1),.CLKFBOUT_MULT_F(5.0),
+    .CLKOUT0_DIVIDE_F(10.0),.CLKOUT1_DIVIDE(20),.STARTUP_WAIT("FALSE")) u_mmcm (
+    .CLKIN1(clk_in),.CLKFBIN(fb_buf),.RST(!rst_n),.PWRDWN(1'b0),
+    .CLKFBOUT(fb),.CLKOUT0(ctrl_raw),.CLKOUT1(adc_raw),.LOCKED(locked));
+  BUFG u_fb_buf(.I(fb),.O(fb_buf));
+  BUFG u_ctrl_buf(.I(ctrl_raw),.O(clk_ctrl));
+  BUFG u_adc_buf(.I(adc_raw),.O(clk_adc));
+  reset_sync u_ctrl_rst(.clk(clk_ctrl),.async_ok(rst_n && locked),.rst_n(rst_ctrl_n));
+  reset_sync u_adc_rst(.clk(clk_adc),.async_ok(rst_n && locked),.rst_n(rst_adc_n));
+  ODDRE1 #(.SIM_DEVICE("ULTRASCALE_PLUS")) u_forward (
+    .C(clk_adc),.D1(1'b1),.D2(1'b0),.SR(!rst_adc_n),.Q(adc_clk_out));
+endmodule
+`default_nettype wire

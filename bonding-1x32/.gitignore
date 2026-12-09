@@ -1,0 +1,11 @@
+build/
+captures/
+__pycache__/
+*.pyc
+.venv/
+.Xil/
+*.jou
+*.log
+*.pb
+*.wdb
+*.vcd

@@ -1,0 +1,17 @@
+{
+  "write_cycles": 6,
+  "read_cycles": 6,
+  "isolate_cycles": 20,
+  "addr_cycles": 20,
+  "connect_cycles": 20,
+  "setup_cycles": 50,
+  "hold_cycles": 50,
+  "zero_cycles": 50,
+  "baseline_cycles": 40,
+  "recover_cycles": 80,
+  "pre_samples": 4,
+  "post_samples": 12,
+  "period_ticks": 100000,
+  "duration_ticks": 12000000000,
+  "raw_every": 100
+}

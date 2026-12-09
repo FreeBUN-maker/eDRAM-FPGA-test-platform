@@ -1,0 +1,9 @@
+{
+  "project": {
+    "name": "edram_bonding_1x32",
+    "part": "xczu5ev-sfvc784-2-i",
+    "top": "top_edram",
+    "default_library": "xil_defaultlib",
+    "target_language": "Verilog"
+  }
+}

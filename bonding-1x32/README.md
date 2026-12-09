@@ -1,0 +1,225 @@
+# 1×32 eDRAM 阵列测试
+
+本仓库为 AXU5EVB-E（`xczu5ev-sfvc784-2-i`）与 **母版_1x32** 实现纯 PL 测试逻辑，以及 Python UART 命令行工具。依据 [Verilog 实现指导](FPGA-instruction/FPGA-Verilog实现指导.md)、[引脚规划](FPGA-instruction/fpga_pin_plan.csv) 和 [单元地址表](FPGA-instruction/cell_address_map.csv) 编写；UART 底层复用 `../no-bonding` 的收发模块，Vivado 流程参考其 project-mode Tcl。
+
+支持指定单元写 0/1、单次读、写一次后按固定周期连续读、ABORT、状态查询、原始 ADC 窗口抽取和 CSV 记录。默认实验为 **写一次、每 1 ms 读一次、持续 120 s**。控制时钟 100 MHz，ADC 连续 50 MHz，UART **1,000,000 baud、8N1、无流控**。
+
+**当前完成的是源码与数字仿真验证。当前环境没有可用 Vivado，尚未完成目标器件综合、布局布线、生成 bitstream 或实板验证。** 尤其 WRITE 的 60 ns 数字命令不代表 U34 输出的 WWL 已满足 <80 ns；正式短脉冲测试必须先测实际 WWL/WBL/RBL。代码复位后不 arm，PC 操作需要显式传入 `--hardware-confirmed`。
+
+## 目录
+
+- `rtl/`：SystemVerilog 源码；顶层 `top_edram.sv`。
+- `constraints/`：完整引脚约束与 ADC 外部时序约束。
+- `vivado/`：工程配置、源码清单、分阶段构建 Tcl。
+- `pc/`：串口命令、协议编解码、示例计时配置。
+- `sim/`：序列器、ADC、异常和串口系统自检仿真。
+- `scripts/`：CSV 对照检查与自动仿真入口。
+- `tests/`：PC 协议与数据记录测试。
+- `FPGA-instruction/`：原始规格和网表证据，保留原样。
+- `build/`、`captures/`：构建及实测输出，已加入 `.gitignore`。
+
+## 1. 接线与测试前提
+
+逐根按照 [fpga_pin_plan.csv](FPGA-instruction/fpga_pin_plan.csv) 连接 J15 与母版 U33、J3、J7。这是一份分线线束规划，不能把两个接口整排直接相插。检查针 1、Bank 电压、共地和实际开发板版本。
+
+- PL 差分晶振：AE5/AF5，200 MHz、DIFF_SSTL12。
+- PL USB-UART：TX=AH12、RX=AH11；电脑连接 **PL UART**，不要误用 PS UART。
+- 复位使用 AF12 的 PL_KEY1，低有效。JTAG 用于下载。
+- 控制/ADC 数字接口 LVCMOS33；模拟的 −1 V、+3 V、+0.5 V、AFE ±5 V 由母版提供。
+- `POWER_GOOD` 接 J7.1；本实现要求它连续稳定约 10 ms 才允许 ARM，同时等待 ADC 启动。未接 PG 不能开始实验。
+- U33.11/.12 未连接，不是地。J1 的 RWL/0V 不可用跳线帽短接；RWL 接 TIA，FPGA 不驱动。
+
+先断开 eDRAM 子板，确认电源、共地、ADC 基线和时钟，再用等效负载测实际开关波形。详细模拟检查步骤见指导文件第 7、12 节。公用 WWL 可能扰动其他 31 个单元，因此本实现按单个目标单元测试，不能将逐列写入视为任意 32 位字的可靠存储。
+
+单元号是母版 `WBLn/RBLn` 的编号：0～11 映射到地址 11～0，12～31 保持原号。PC 拒绝越界 cell；RTL 也检查完整命令字节，不会将 32 截断为 0。
+
+## 2. 创建 Vivado 工程与仿真
+
+安装包含 Zynq UltraScale+ 目标器件支持的 Vivado。在 Vivado Tcl Console 中切换到仓库根目录（Windows 路径可用正斜杠）：
+
+```tcl
+cd E:/Files/SEC-Lab/eDRAM/FPGA-code/bonding-1x32
+source vivado/run_project_mode.tcl
+```
+
+默认依次运行 `project sources constraints simulate`，生成工程在 `build/vivado/edram_bonding_1x32/`。仿真顶层是 `tb_system`，直接测试纯逻辑 core，检查串口、七周期 ADC 模型和操作时序。查看仿真控制台是否出现 `PASS tb_system`；UART 输出同时写入仿真工作目录的 `uart_output.hex`。脚本不连接 Hardware Manager，也不自动下载。
+
+只建工程、不运行仿真：
+
+```tcl
+set ::EDRAM_VIVADO_STAGES {project sources constraints}
+source vivado/run_project_mode.tcl
+```
+
+运行综合作初步器件兼容性检查：
+
+```tcl
+set ::EDRAM_VIVADO_STAGES {project sources constraints synth}
+source vivado/run_project_mode.tcl
+```
+
+阶段支持 `project sources constraints simulate synth impl bitstream`，`all` 表示全部；也接受逗号分隔字符串。`EDRAM_VIVADO_*` 既可用 Tcl 全局变量，也可用环境变量设置。常用参数：`STAGES`、`PROJECT_DIR`、`JOBS`（默认 4）、`RECREATE`（默认 0）、`VALIDATE_ONLY`（默认 0）。修改后再次 source 即可。工程名称、器件和顶层在 [vivado/config.json](vivado/config.json)。
+
+`RECREATE=1` 仅允许删除仓库 `build/` 下的子目录；默认复用已有工程。源码或配置变化后请重新综合，不要下载以前残留的 bitstream。
+
+## 3. ADC 时序约束与 bitstream
+
+本实现通过 MMCME4_BASE 将 200 MHz 生成相关的 100 MHz/50 MHz，经 BUFG 分配；ODDRE1 转发 50 MHz 时钟。MMCM 原语接口参考 [AMD UG974](https://docs.amd.com/r/2024.2-English/ug974-vivado-ultrascale-libraries/MMCME4_BASE)。ADC 总线与 OTR 在内部 50 MHz **下降沿整体捕获**，再传到相关的 100 MHz 域。代码不会对 ADC 每一位做两级异步同步。
+
+需要为实际线束确定以下外部往返延迟，单位 ns，不能直接使用 ADC 3.5 ns 典型值充当最坏边界：
+
+```text
+min = FPGA 时钟输出端到 ADC 的最小延迟 + ADC tPD_min + 数据返回最小延迟
+max = FPGA 时钟输出端到 ADC 的最大延迟 + ADC tPD_max + 数据返回最大延迟
+```
+
+依据测量/可信器件边界和布线预算，在 Vivado Console 设置实际数值：
+
+```tcl
+# 将下面两行右侧分别填为实际确定的数字（ns）：
+# set ::EDRAM_ADC_DELAY_MIN <实际最小值>
+# set ::EDRAM_ADC_DELAY_MAX <实际最大值>
+set ::EDRAM_VIVADO_STAGES {project sources constraints synth impl bitstream}
+source vivado/run_project_mode.tcl
+```
+
+缺少这两个值时，脚本允许仿真/探索性综合，但拒绝实现及生成 bitstream。数值会写入工程内的 `adc_budget.xdc`，重开 `.xpr` 后仍可使用。手工建工程也应先加入这个 budget XDC，再加入 `constraints/adc_timing.xdc`；仅添加 board XDC 不够。
+
+ADC generated clock 以转发端口为参考，input delay 参考上升更新沿，下降捕获由相关时钟关系表达。ADC 路径没有 false path。异步 UART、按键和 PG 单独处理。这里给出约束模型，不能替代实际签核。若半周期余量不足，需要修改时钟/捕获方案并重新验证标签与时序，不能随意改 MMCM 相位后沿用现有时间解释。
+
+脚本布局布线后生成 `reports/` 下的 timing、clocks、clock_interaction、CDC、DRC 报告，并检查最差 setup/hold slack；失败时拒绝继续。还需人工检查未约束路径、CDC、控制 GPIO 的布线延迟/偏斜和电气 DRC。控制 GPIO 是外部开关的异步控制，没有下游同步接收时钟；脉宽和模拟建立时间必须在 pad 上测量。
+
+生成文件为 `build/vivado/edram_bonding_1x32/top_edram.bit`。用 Hardware Manager → Open Target → Program Device 下载到 PL。该 `.bit` 用于 JTAG 临时下载，不是完整的上电启动镜像。
+
+## 4. 安装 PC 工具
+
+建议 Python 3.10 或更新版本。以下命令在仓库根目录的 PowerShell 运行：
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe pc/edram_uart.py ports
+.\.venv\Scripts\python.exe pc/edram_uart.py --port COM7 ping
+.\.venv\Scripts\python.exe pc/edram_uart.py --port COM7 status
+```
+
+下面示例简写为 `python`；也可继续使用虚拟环境 Python 的完整路径。替换 `COM7` 为实际 PL UART 端口。Linux 可使用 `/dev/ttyUSB0` 等端口。只允许一个程序占用该串口，关闭其他串口终端。固件默认 1 Mbaud；PC 的 `--baud` 必须与 `rtl/edram_pkg.sv` 的 `BAUD` 相同，修改波特率需重新生成 bitstream。
+
+## 5. 发送测试命令
+
+确认实物接线和模拟波形后，分别写 1、写 0 或单次读：
+
+```powershell
+python pc/edram_uart.py --port COM7 write 0 1 --hardware-confirmed
+python pc/edram_uart.py --port COM7 read 0 --hardware-confirmed
+python pc/edram_uart.py --port COM7 write 11 0 --hardware-confirmed
+python pc/edram_uart.py --port COM7 read 11 --hardware-confirmed
+```
+
+每次 write/read/run 会先提交并验证计时配置，再 ARM，再执行；CONFIG 会清除之前的 armed 状态。`--hardware-confirmed` 是操作者对硬件实测前提的明确确认，不是软件对模拟波形的认证。未上电稳定会返回 `NOT_READY`，未 arm 会返回 `NOT_ARMED`。
+
+对单元 0 写 1 后，不再重写，以 1 ms 周期读 120 s：
+
+```powershell
+python pc/edram_uart.py --port COM7 run 0 1 --hardware-confirmed --seconds 120 --period-us 1000 --raw-every 100 --out captures/cell0_one_120s
+```
+
+写 0 对照实验独立执行：
+
+```powershell
+python pc/edram_uart.py --port COM7 run 0 0 --hardware-confirmed --seconds 120 --period-us 1000 --raw-every 100 --out captures/cell0_zero_120s
+```
+
+`run` 在写入释放结束时记录 `write_end`，实验结束目标为 `write_end + duration_ticks`。首次读发生在建立/基线等待之后，后续 pulse 按绝对时间加 period 调度；结束目标之后不再发新读脉冲。它测量的是这一重复读取条件下的保持/读扰动表现。
+
+指定配置文件：
+
+```powershell
+python pc/edram_uart.py --port COM7 configure --config pc/config.example.json
+python pc/edram_uart.py --port COM7 run 12 1 --hardware-confirmed --config pc/config.example.json --seconds 120
+```
+
+未给出的 JSON 字段使用默认值；可只写需要覆盖的字段。命令行 `--seconds`、`--period-us`、`--raw-every` 优先于 JSON。全部时间计数为控制时钟周期，1 tick=10 ns；一个 ADC 采样间隔=2 ticks。
+
+主要配置及默认值：WRITE/READ 各 6 cycles（60 ns），隔离/地址/接零各 20，写数据建立/保持/主动回零各 50，读基线 40，读恢复 80，脉冲前 4 点、从脉冲开始及之后 12 点，每 100 次读保留一组原始窗口（pulse 0 始终保留，`raw_every=0` 则全部关闭）。完整字段见 [config.example.json](pc/config.example.json)。原始窗口从 `pulse_tick - 2*pre_samples` 起，到 `pulse_tick + 2*post_samples` 前结束。
+
+PC/FPGA 均拒绝零时长、WRITE/READ ≥8 cycles、超过 32 点窗口、建立/恢复时间不足、周期不足 2000 ticks（20 µs）或不足以容纳采集窗口、持续时间小于周期等配置。周期可设得比串口承载能力更快，但这会触发 FIFO 满并停止，不能用来获得无损高速记录。
+
+中止与复位：
+
+```powershell
+python pc/edram_uart.py --port COM7 abort
+python pc/edram_uart.py --port COM7 disarm
+```
+
+正在 run 的同一终端按 Ctrl+C 时，工具会发送 ABORT 并等待安全退出与数据排空。另一个程序不能同时打开串口；需先释放端口。ABORT/DISARM 撤销 arm，并请求有序退出。串口断开不会自动终止实验；重新连上后可 ABORT，或按 PL_KEY1 强制复位。强制复位/PLL 失锁会立即恢复数字安全值，不等待写保持顺序，当前实验应视为无效。
+
+## 6. 结果文件与判读
+
+`--out` 目录必须不存在，避免覆盖已有实验。不指定时保存到 `captures/时间戳/`。每次产生：
+
+- `results.csv`：每次读一行，含 cell、写 bit、64 位 pulse_id、相对写入时间、baseline/pulse/delta、OTR、有效标志、FIFO 溢出及漏脉冲计数。
+- `waveforms.csv`：抽取的原始窗口，含每点 aperture_tick、12 位 ADC 码、OTR。
+- `uart_rx.bin`：收到的原始串口字节，含 ACK/RESULT/DONE，可用 `pc/protocol.py` 的 Decoder 离线重解。
+- `metadata.json`：操作参数、配置 ACK、时钟/串口频率、最后状态、结束原因、CRC 错误和丢帧计数；异常退出也尽量保存。
+
+`baseline_code` 是脉冲前最后一个样本；`pulse_code` 是命令 READ 有效窗口内，相对 baseline 绝对偏差最大的样本。当前统计是初始测量方式，模拟响应存在延迟时，应先用原始窗口确认峰值位置，必要时扩展/调整统计窗口。保留的尾部原始点可用于离线计算 mean/area 等。ADC 数据是 offset binary，不能无依据把 `code>2048` 判为存储 1。
+
+窗口任一点 OTR 会使该行无效，`current_uA` 和 `decision` 留空。缺少有效基线/脉冲样本同样无效。若尚未对同一单元写入，或之前操作异常退出，`write_bit`、`t_since_write_s` 留空；软件不会伪造器件内容。
+
+电流标定后可传入带符号的 µA/code 系数和 delta-code 门限，例如将实测参数代入：
+
+```powershell
+# 0.0651041667 是网表推导的名义系数，20 只是语法演示的门限；正式实验需替换。
+python pc/edram_uart.py --port COM7 run 0 1 --hardware-confirmed --ua-per-code 0.0651041667 --threshold 20 --polarity 1
+```
+
+不提供标定系数/门限时，这两列留空。计算为 `current_uA=delta_code*ua_per_code`，`decision=(polarity*delta_code >= threshold)`。不包含自动迟滞或多次失效确认；失效时刻只能按相邻有效读之间的区间解释。
+
+每次正常统计帧为 64 字节（52 字节 payload+12 字节协议开销），默认 1000 次/s 约 64 kB/s，原始抽取另加少量数据。1 Mbaud 的 8N1 理论有效带宽约 100 kB/s，需要实测余量。不要将 `raw_every=1` 配合最大 32 点窗口用于 1 kHz 长测并假设无丢失。
+
+FIFO 默认 128 条 BRAM 记录加输出暂存。满时增加累计 `overflow_count`，停止当前实验并按顺序撤销输出；不会为等待 UART 拉长脉冲。错过计划的 pulse 同样停止，不补发密集脉冲。DONE 排在已排队 RESULT 之后。退出码为 0 表示正常结束且未发现 CRC/帧序号/pulse 数量/FIFO/调度错误；发生中止或错误返回非零，检查 metadata 的原因和计数。
+
+## 7. 安全输出与时间含义
+
+空闲/复位：`ENW=1, ENR=1, WRITE=0, DATA=0, READ=1`。更改地址前关闭两组列路径；WRITE 高期间地址、DATA、ENW 不变。写后先撤 WRITE，保持 DATA，再主动 DATA=0，等待后关闭 ENW。读后 READ=1，ENR 保持接通到恢复结束，再关闭。ABORT、PG 丢失或 FIFO 满采用保持/回零/隔离退出；电源骤降的模拟安全不能由这个数字序列保证。
+
+64 位自由运行 tick 用于调度，结果的 64 位 pulse_id 从 0 编号；STATUS/DONE 的 pulse_count 统计已经发出的脉冲，包含异常退出时可能被截短/未保存的最后一次。ADC 标签在采样参考上升沿产生，延迟七周期后与下降沿捕获的码和 OTR 绑定。原始时间戳是 **FPGA 采样参考边沿的 tick**，不含线束传播与模拟响应的标定补偿；应在实验记录中另存这些实测延迟。capture phase 固定为半周期，不提供运行时相位扫描。当前实现的 100/50 MHz 比例和标签逻辑是配套设计，调整频率需同时修改约束、标签、PC 时间换算和仿真。
+
+## 8. 协议 v1
+
+所有帧：`A5 5A | version:u8 | type:u8 | payload_length:u16 | sequence:u32 | payload | CRC:u16`。多字节 little-endian；version=1；payload 上限 120 字节。CRC-16/CCITT-FALSE，poly=0x1021、init=0xFFFF、无反转、xorout=0，覆盖 version 到 payload，CRC 本身低字节先发送。
+
+type：CMD=0x10、ACK=0x11、RESULT=0x20、DONE=0x21。请求 sequence 由 PC 生成，ACK 回显。RESULT/DONE 共用独立的 32 位连续帧序号；每次复位归零。命令采用 **stop-and-wait，一次最多一个未确认命令**；运行期间可查询状态或发 ABORT。ACK 表示接受命令，完成由 DONE 表示。
+
+CMD payload 首字节 opcode：PING=0、STATUS=1、CONFIG=2、ARM=3、WRITE=4、READ=5、RUN=6、ABORT=7、DISARM=8。CONFIG 后接 42 字节结构（见 `Config.FORMAT`），ARM 后接 ASCII `ARM1`，WRITE/RUN 后接 cell:u8、bit:u8，READ 后接 cell:u8，其余无参数。活动期间的新配置/写读返回 BUSY。
+
+ACK 固定 92 字节：op/status/armed/busy/pg/reason 各 u8，然后 ctrl_hz/adc_hz/baud/overflow/missed 各 u32，然后 tick/write_end/pulse_count 各 u64，最后 42 字节配置。状态码为 OK=0、BAD_LEN=1、BAD_CRC=2、BAD_OP=3、BAD_ARG=4、BUSY=5、NOT_ARMED=6、NOT_READY=7。头部无效、帧不完整或 UART framing error 丢弃并重新找帧头；接收中断约 2 ms 自动丢弃半帧，PC 超时报告错误。
+
+RESULT payload：cell:u8、bit:u8、flags:u16、pulse_id/write_end/pulse_tick/first_aperture_tick 各 u64、sample_count/read_cycles 各 u16、overflow/missed 各 u32、baseline/pulse 各 u16，随后 sample_count 个 u16 原始样本。样本 bits[11:0] 为码、bit12 为 OTR。flags bit0=窗口有 OTR、bit1=存在基线、bit2=存在脉冲内样本、bit3=已知此前对该 cell 完成写入。未抽取原始波形时 sample_count=0，但统计仍有效。
+
+DONE 固定 25 字节：reason:u8、tick:u64、pulse_count:u64、overflow:u32、missed:u32。reason 为正常=0、ABORT/DISARM=1、PG 失效=2、FIFO 满=3、错过 pulse 计划=4。溢出计数从复位起累计，missed 每次操作归零。RESULT 的计数为记录入队时快照，最终以 DONE/STATUS 为准。
+
+## 9. 运行检查
+
+PC 与 CSV 对照检查不要求 FPGA 工具：
+
+```powershell
+python -m unittest discover -s tests -v
+python scripts/check_design.py
+python -m pip install pyslang
+python scripts/check_design.py --lint
+```
+
+可移植 RTL 仿真需要 `iverilog` 和 `vvp`。Windows 可使用 PATH 中的原生 Icarus，或安装 WSL Ubuntu 后在其中安装 `iverilog`；脚本会自动选择后者：
+
+```powershell
+python scripts/run_sim.py
+# 也可 --test seq / adc / packet / faults / system 单独运行
+```
+
+仿真覆盖全部 32 个地址、写 0/1、精确周期、各工作状态的 abort、PG 失效、实际 FIFO 满、busy/错误命令、CRC、ADC tPD=1/8 ns 时的七周期标签和 OTR、跨 2^32 的 120 s 调度、漏计划检测。长实验通过测试台推进 64 位时间验证，不模拟 120 亿个周期。系统仿真通过实际 UART 收发后，用 PC Decoder 核对结果。
+
+在 Vivado 外静态验证 Tcl：设置 `EDRAM_VIVADO_VALIDATE_ONLY=1` 后用 `tclsh vivado/run_project_mode.tcl`。这只检查文件、配置、阶段和路径，不代表综合通过。
+
+数字仿真、CSV 检查与协议测试通过后，仍需按指导文档第 12 节执行器件实现与模拟实测验收，再开始正式数据采集。
