@@ -68,6 +68,9 @@ namespace eval edram_project {
     }
     if {[option VALIDATE_ONLY 0]} {puts {Static validation PASS}; return}
     if {[llength [info commands create_project]]==0} {error "Run inside Vivado; or set EDRAM_VIVADO_VALIDATE_ONLY=1"}
+    if {[llength [get_parts -quiet $project(part)]]!=1} {
+      error "Target part $project(part) is not installed. Add Zynq UltraScale+ MPSoC production device support using the Vivado installer; ES-only support is insufficient."
+    }
     set jobs [option JOBS 4]
     if {![string is integer -strict $jobs] || $jobs<1} {error "JOBS must be positive integer"}
     if {"project" in $stages} {
@@ -99,14 +102,18 @@ namespace eval edram_project {
       }
       puts $f [list set ::EDRAM_ADC_DELAY_MIN $::EDRAM_ADC_DELAY_MIN]
       puts $f [list set ::EDRAM_ADC_DELAY_MAX $::EDRAM_ADC_DELAY_MAX]
+      puts $f [format {set_input_delay -clock adc_forwarded -min %s [get_ports {adc_d[*] adc_otr}]} $::EDRAM_ADC_DELAY_MIN]
+      puts $f [format {set_input_delay -clock adc_forwarded -max %s [get_ports {adc_d[*] adc_otr}]} $::EDRAM_ADC_DELAY_MAX]
       close $f
       add_files -fileset constrs_1 -norecurse $budget_file
-      set_property PROCESSING_ORDER EARLY [get_files $budget_file]
+      set_property PROCESSING_ORDER LATE [get_files $budget_file]
     }
     if {"simulate" in $stages} {
       add_files -fileset sim_1 -norecurse [list [file join $root sim tb_system.sv] [file join $root sim ad9235_model.sv]]
       set_property top tb_system [get_filesets sim_1]
       update_compile_order -fileset sim_1
+      # XSim 2018 requires a default for synthesizable modules without `timescale.
+      set_property -dict [list xsim.elaborate.xelab.more_options {-timescale 1ns/1ps}] [get_filesets sim_1]
       set_property xsim.simulate.runtime all [get_filesets sim_1]
       set marker [file join $dir "$project(name).sim" sim_1 behav xsim system.pass]
       set delays {4.2}

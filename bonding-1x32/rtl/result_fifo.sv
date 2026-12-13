@@ -15,11 +15,17 @@ module result_fifo #(parameter int DEPTH=128, WIDTH=976)(
   wire load=(count!=0) && (!valid || pop);
   wire store=push && !full;
   assign full=count==DEPTH;
+  // BRAM data ports have no asynchronous reset. Queue validity/pointers below
+  // discard old contents on reset; dout is meaningful only while valid is high.
+  always_ff @(posedge clk) begin
+    if(rst_n && store) mem[wp]<=din;
+    if(rst_n && load) dout<=mem[rp];
+  end
   always_ff @(posedge clk or negedge rst_n) begin
-    if(!rst_n) begin wp<=0; rp<=0; count<=0; valid<=0; dout<=0; end
+    if(!rst_n) begin wp<=0; rp<=0; count<=0; valid<=0; end
     else begin
-      if(store) begin mem[wp]<=din; wp<=wp+1'b1; end
-      if(load) begin dout<=mem[rp]; rp<=rp+1'b1; valid<=1; end
+      if(store) wp<=wp+1'b1;
+      if(load) begin rp<=rp+1'b1; valid<=1; end
       else if(pop) valid<=0;
       case({store,load})
         2'b10: count<=count+1'b1;

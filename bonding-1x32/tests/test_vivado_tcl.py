@@ -51,6 +51,7 @@ class VivadoTclTests(unittest.TestCase):
             set stub_bad_adc 0
             set stub_bitstream_written 0
             proc create_project {name dir args} {set ::stub_dir $dir; set ::stub_name $name; file mkdir $dir}
+            proc get_parts {args} {return [lindex $args end]}
             proc close_project {} {}
             proc get_filesets {name} {return $name}
             proc get_files {files} {return $files}
@@ -127,6 +128,8 @@ class VivadoTclTests(unittest.TestCase):
         budget = (directory / 'adc_budget.xdc').read_text()
         self.assertIn('INITIAL ESTIMATE', budget)
         self.assertIn('EDRAM_ADC_DELAY_MAX 9.0', budget)
+        self.assertIn('set_input_delay -clock adc_forwarded -min 2.0', budget)
+        self.assertIn('set_input_delay -clock adc_forwarded -max 9.0', budget)
         self.assertTrue((directory / 'reports/simulation_adc_2000ps.pass').exists())
         self.assertTrue((directory / 'reports/simulation_adc_9000ps.pass').exists())
 
@@ -134,6 +137,13 @@ class VivadoTclTests(unittest.TestCase):
         self.mock_vivado(self.workspace())
         self.tcl.setvar('stub_skip_marker', 9000)
         with self.assertRaisesRegex(tkinter.TclError, 'did not finish self-checks at 9.0'):
+            self.source('build_dupont_5_10cm.tcl')
+        self.assertEqual(int(self.tcl.getvar('stub_bitstream_written')), 0)
+
+    def test_missing_production_device_blocks_project(self):
+        self.mock_vivado(self.workspace())
+        self.tcl.eval('proc get_parts {args} {return {}}')
+        with self.assertRaisesRegex(tkinter.TclError, 'production device support'):
             self.source('build_dupont_5_10cm.tcl')
         self.assertEqual(int(self.tcl.getvar('stub_bitstream_written')), 0)
 

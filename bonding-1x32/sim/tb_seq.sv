@@ -27,6 +27,11 @@ module tb_seq;
     if(pcb_write || !pcb_enw_n || !pcb_enr_n || !pcb_read_n || pcb_data || busy)
       $fatal(1,"unsafe idle");
   endtask
+  task automatic await_state(input logic [4:0] expected);
+    // Clocked polling avoids XSim 2018 wait() sensitivity issues with a
+    // hierarchical enum compared to a for-loop variable.
+    while(dut.state!=expected) @(negedge clk);
+  endtask
   integer high_cycles;
   logic [63:0] previous_tick;
   always @(negedge clk) begin
@@ -50,7 +55,7 @@ module tb_seq;
     // Abort at every active sequencer state, preserving data during exit hold.
     for(int s=1;s<=15;s++) begin
       reset(); cell_id=0; write_bit=1; launch(2);
-      wait(int'(dut.state)==s);
+      await_state(5'(s));
       @(negedge clk); abort=1;
       @(negedge clk); abort=0;
       if(pcb_write || !pcb_read_n) $fatal(1,"abort did not remove pulse");
@@ -68,7 +73,7 @@ module tb_seq;
     // Cross 2^32 and reach a 120s end time without simulating 12e9 cycles.
     reset(); config_in=defaults(); config_in.period_ticks=64'd4_000_000_000;
     dut.tick=64'hffff_ff80;
-    launch(2); wait(dut.state==dut.RWAIT);
+    launch(2); await_state(dut.RWAIT);
     if(dut.end_tick-write_end!=64'd12_000_000_000) $fatal(1,"120s truncation");
     previous_tick=pulse_tick;
     for(int i=0;i<2;i++) begin
@@ -76,13 +81,13 @@ module tb_seq;
       wait(capture_start); @(negedge clk);
       if(pulse_tick-previous_tick!=64'd4_000_000_000) $fatal(1,"absolute schedule");
       previous_tick=pulse_tick;
-      wait(dut.state==dut.RWAIT);
+      await_state(dut.RWAIT);
     end
     @(negedge clk); dut.tick=dut.end_tick;
     wait(done); @(negedge clk); check_idle();
     if(pulse_id!=3 || reason!=0) $fatal(1,"long run completion");
     // Missing a deadline stops safely without compressed catch-up pulses.
-    reset(); config_in=defaults(); launch(2); wait(dut.state==dut.RWAIT);
+    reset(); config_in=defaults(); launch(2); await_state(dut.RWAIT);
     @(negedge clk); dut.tick=dut.next_tick;
     wait(done); @(negedge clk); check_idle();
     if(reason!=4 || missed_count!=1) $fatal(1,"missed schedule detection");

@@ -4,7 +4,7 @@
 
 支持指定单元写 0/1、单次读、写一次后按固定周期连续读、ABORT、状态查询、原始 ADC 窗口抽取和 CSV 记录。默认实验为 **写一次、每 1 ms 读一次、持续 120 s**。控制时钟 100 MHz，ADC 连续 50 MHz，UART **1,000,000 baud、8N1、无流控**。
 
-**当前完成的是源码与数字仿真验证。当前环境没有可用 Vivado，尚未完成目标器件综合、布局布线、生成 bitstream 或实板验证。** 尤其 WRITE 的 60 ns 数字命令不代表 U34 输出的 WWL 已满足 <80 ns；正式短脉冲测试必须先测实际 WWL/WBL/RBL。代码复位后不 arm，PC 操作需要显式传入 `--hardware-confirmed`。
+**已于 2026-12-13 使用本机 Vivado 2018.3 完成目标器件的仿真、综合、布局布线和 bitstream 生成。** 2 ns/9 ns 两端点的 UART 系统仿真及 PC 解码核对通过，序列器、ADC、FIFO、协议解析和异常退出自检通过；实现后的 setup/hold 时序检查通过，具体结果见第 3 节。尚未下载 FPGA 或验证实板。尤其 WRITE 的 60 ns 数字命令不代表 U34 输出的 WWL 已满足 <80 ns；正式短脉冲测试必须先测实际 WWL/WBL/RBL。代码复位后不 arm，PC 操作需要显式传入 `--hardware-confirmed`。
 
 ## 目录
 
@@ -42,6 +42,10 @@ cd E:/Files/SEC-Lab/eDRAM/FPGA-code/bonding-1x32
 source vivado/run_project_mode.tcl
 ```
 
+本机已验证的 Vivado 2018.3：`E:/App/AMDDesignTools/vivado2018/Vivado/2018.3/bin/vivado.bat`。补装 **Zynq UltraScale+ MPSoC 正式器件支持** 后，`get_parts -quiet xczu5ev-sfvc784-2-i` 已能返回目标器件，Synthesis/Implementation 许可检查及完整构建均通过。仅安装其他 UltraScale+ 系列或 Zynq MPSoC ES 器件包不足以构建本工程；主脚本会在创建工程前检查目标器件是否可用。
+
+更新后的开发板手册中，AXU5EVB-E 是开发套件名称，ACU5EV 是核心板名称；对应芯片为 `XCZU5EV-2SFVC784I`，Vivado 使用 `xczu5ev-sfvc784-2-i`，现有工程的器件设置正确。
+
 默认依次运行 `project sources constraints simulate`，生成工程在 `build/vivado/edram_bonding_1x32/`。仿真顶层是 `tb_system`，直接测试纯逻辑 core，检查串口、七周期 ADC 模型和操作时序。查看仿真控制台是否出现 `PASS tb_system`；UART 输出同时写入仿真工作目录的 `uart_output.hex`。脚本不连接 Hardware Manager，也不自动下载。
 
 只建工程、不运行仿真：
@@ -64,7 +68,7 @@ source vivado/run_project_mode.tcl
 
 ## 3. ADC 时序约束与 bitstream
 
-本实现通过 MMCME4_BASE 将 200 MHz 生成相关的 100 MHz/50 MHz，经 BUFG 分配；ODDRE1 转发 50 MHz 时钟。MMCM 原语接口参考 [AMD UG974](https://docs.amd.com/r/2024.2-English/ug974-vivado-ultrascale-libraries/MMCME4_BASE)。ADC 总线与 OTR 在内部 50 MHz **下降沿整体捕获**，再传到相关的 100 MHz 域。代码不会对 ADC 每一位做两级异步同步。
+本实现通过 MMCME4_BASE 将 200 MHz 生成相关的 100 MHz/50 MHz，经 BUFG 分配；ODDRE1 转发 50 MHz 时钟。MMCM 原语接口参考 [AMD UG974](https://docs.amd.com/r/2024.2-English/ug974-vivado-ultrascale-libraries/MMCME4_BASE)。ADC 总线与 OTR 在内部 50 MHz 的**下一个上升沿整体捕获上一拍 ADC 输出**，再传到相关的 100 MHz 域，以整周期 20 ns 接收窗口覆盖外部 2～9 ns 延迟及 FPGA I/O 路径。ADC 仍在每个上升沿连续采样；接收端多等待半周期不会改变采样率。代码不会对 ADC 每一位做两级异步同步。
 
 需要为实际线束确定以下外部往返延迟，单位 ns，不能直接使用 ADC 3.5 ns 典型值充当最坏边界：
 
@@ -89,7 +93,7 @@ source E:/Files/SEC-Lab/eDRAM/FPGA-code/bonding-1x32/vivado/build_dupont_5_10cm.
 - 两块 PCB 的时钟去程与数据回程总传播延迟，暂假设不超过 1.0 ns。作为量级参考，FR4 常见约 140～180 ps/in，即 5.5～7.1 ps/mm；1 ns 约对应累计 14 cm 的保守走线预算。现有网表未提取线长，这一项尚未核实。参考 [SiTime AN10002](https://www.sitime.com/support/resource-library/application-notes/an10002-termination-recommendations-single-ended)。
 - 上界预留额外 0.6 ns：`6.0 + 1.4 + 1.0 + 0.6 = 9.0 ns`。下界保守采用 2.0 ns，不把正的线缆/PCB 传播延迟计入下界。
 
-这 0.6 ns 预留不能证明任意杜邦线负载、振铃或串扰都已覆盖；如 PCB 路径超过假设、线长增加或波形稳定更慢，需要更新预算。尽量缩短时钟线并靠近地线，数据线尽量等长，并连接足够的共地回流线。50 MHz 下半周期只有 10 ns，9 ns 外部上界是否可行仍取决于 FPGA I/O、内部布线和 setup/hold；若脚本报告时序失败，不应缩小 max 来绕过检查。
+这 0.6 ns 预留不能证明任意杜邦线负载、振铃或串扰都已覆盖；如 PCB 路径超过假设、线长增加或波形稳定更慢，需要更新预算。尽量缩短时钟线并靠近地线，数据线尽量等长，并连接足够的共地回流线。指导文件中的下降沿捕获是初始尝试建议；实际 STA 显示它在此预算下不满足 setup，因此当前实现改为下一个上升沿接收，保留 2～9 ns 约束。若脚本报告时序失败，不应缩小 max 来绕过检查。
 
 以预算范围运行的功能仿真使用理想 FPGA 时钟/I/O，只验证这些延迟假设下的功能与标签；FPGA 实际路径由实现后的 STA 检查，模拟波形与杜邦线信号完整性仍需上板验证。每次仿真的 PASS 和 UART 日志分别保存在工程 `reports/` 下。
 
@@ -103,13 +107,25 @@ set ::EDRAM_VIVADO_STAGES {project sources constraints synth impl bitstream}
 source vivado/run_project_mode.tcl
 ```
 
-缺少这两个值时，脚本允许仿真/探索性综合，但拒绝实现及生成 bitstream。数值和初始预算说明会写入工程内的 `adc_budget.xdc`，重开 `.xpr` 后仍可使用。若配置了延迟预算，仿真阶段自动检查 min/max 两个端点；未配置时按默认 4.2 ns 功能模型运行。Tcl 显式设置优先于同名环境变量。手工建工程也应先加入这个 budget XDC，再加入 `constraints/adc_timing.xdc`；仅添加 board XDC 不够。
+缺少这两个值时，脚本允许仿真/探索性综合，但拒绝实现及生成 bitstream。数值、初始预算说明及直接的 `set_input_delay` 命令会写入工程内的 `adc_budget.xdc`，重开 `.xpr` 后仍可使用。若配置了延迟预算，仿真阶段自动检查 min/max 两个端点；未配置时按默认 4.2 ns 功能模型运行。Tcl 显式设置优先于同名环境变量。手工建工程应将 `board.xdc`、`adc_timing.xdc` 设为 NORMAL，将生成的 `adc_budget.xdc` 设为 LATE，使输入延迟在转发时钟定义后生效。Vivado 2018.3 的 XDC 中不使用 `if` 控制流；仅添加 board XDC 不够。
 
-ADC generated clock 以转发端口为参考，input delay 参考上升更新沿，下降捕获由相关时钟关系表达。ADC 路径没有 false path。异步 UART、按键和 PG 单独处理。这里给出约束模型，不能替代实际签核。若半周期余量不足，需要修改时钟/捕获方案并重新验证标签与时序，不能随意改 MMCM 相位后沿用现有时间解释。
+ADC generated clock 以转发端口为参考，input delay 参考上升更新沿，下一上升沿接收由相关时钟关系表达。ADC 路径没有 false path。异步 UART、按键和 PG 单独处理。这里给出约束模型，不能替代实际外部延迟确认；修改时钟/捕获方案后应重新验证标签与时序。
 
 脚本布局布线后生成 `reports/` 下的 timing、clocks、clock_interaction、CDC、DRC 报告，以及专门的 `adc_max.rpt`（setup）和 `adc_min.rpt`（hold），并检查全设计及 13 根 ADC 输入逐条路径的 setup/hold slack；失败或找不到 ADC 时序路径时拒绝继续。还需人工检查未约束路径、CDC、控制 GPIO 的布线延迟/偏斜和电气 DRC。控制 GPIO 是外部开关的异步控制，没有下游同步接收时钟；脉宽和模拟建立时间必须在 pad 上测量。
 
 生成文件为 `build/vivado/edram_bonding_1x32/top_edram.bit`。用 Hardware Manager → Open Target → Program Device 下载到 PL。该 `.bit` 用于 JTAG 临时下载，不是完整的上电启动镜像。
+
+2026-12-13 完整构建使用上述 2～9 ns 初始预算：全设计最差 setup slack 为 **+4.858 ns**、hold slack 为 **+0.010 ns**，13 根 ADC 输入最差 setup/hold slack 分别为 **+5.905 ns / +4.213 ns**，均无失败端点。内部寄存器没有缺失时钟或未约束端点，CDC 报告没有 Unsafe/Unknown 路径。控制 GPIO 和 UART 等输出没有下游同步时钟，报告中的输出延迟提示仍需结合前述实板波形检查理解。
+
+DRC 和 bitstream 生成检查结果为 **0 Errors、1 Warning（PDRC-153）、0 Critical Warnings**。已核查布线网表：布局器为报文缓存的高扇出使能自动插入 BUFGCE，输出负载为 1011 个寄存器 CE 引脚，没有寄存器时钟引脚；这一用法触发了门控时钟提示。保留原始警告供复核，核查日志为 `build/inspect_fifo_clock_leaf.log`，未降低 DRC 严重级别或放宽时序约束。
+
+可重新运行的完整 PowerShell 批处理命令如下，退出码应为 0，日志末尾应出现 `Bitgen Completed Successfully` 和 `eDRAM flow complete`：
+
+```powershell
+& 'E:/App/AMDDesignTools/vivado2018/Vivado/2018.3/bin/vivado.bat' -mode batch -source vivado/build_dupont_5_10cm.tcl -log build/vivado_2018_3.log -journal build/vivado_2018_3.jou
+```
+
+已生成的工程入口是 `build/vivado/edram_bonding_1x32/edram_bonding_1x32.xpr`，本次 `.bit` 大小为 7,797,805 字节。完整 Vivado 日志在 `build/vivado_2018_3.log`，两端点仿真的 PASS 标记、UART 字节和时序/CDC/DRC 报告均在工程的 `reports/` 目录。生成成功只证明该预算下的数字实现通过，2～9 ns 仍需用真实线束确认。
 
 ## 4. 安装 PC 工具
 
@@ -198,13 +214,13 @@ python pc/edram_uart.py --port COM7 run 0 1 --hardware-confirmed --ua-per-code 0
 
 每次正常统计帧为 64 字节（52 字节 payload+12 字节协议开销），默认 1000 次/s 约 64 kB/s，原始抽取另加少量数据。1 Mbaud 的 8N1 理论有效带宽约 100 kB/s，需要实测余量。不要将 `raw_every=1` 配合最大 32 点窗口用于 1 kHz 长测并假设无丢失。
 
-FIFO 默认 128 条 BRAM 记录加输出暂存。满时增加累计 `overflow_count`，停止当前实验并按顺序撤销输出；不会为等待 UART 拉长脉冲。错过计划的 pulse 同样停止，不补发密集脉冲。DONE 排在已排队 RESULT 之后。退出码为 0 表示正常结束且未发现 CRC/帧序号/pulse 数量/FIFO/调度错误；发生中止或错误返回非零，检查 metadata 的原因和计数。
+FIFO 默认 128 条 BRAM 记录加输出暂存。RAM 读写不使用异步复位；复位清除队列指针、计数和 valid，旧内存内容不会成为有效记录。满时增加累计 `overflow_count`，停止当前实验并按顺序撤销输出；不会为等待 UART 拉长脉冲。错过计划的 pulse 同样停止，不补发密集脉冲。DONE 排在已排队 RESULT 之后。退出码为 0 表示正常结束且未发现 CRC/帧序号/pulse 数量/FIFO/调度错误；发生中止或错误返回非零，检查 metadata 的原因和计数。
 
 ## 7. 安全输出与时间含义
 
 空闲/复位：`ENW=1, ENR=1, WRITE=0, DATA=0, READ=1`。更改地址前关闭两组列路径；WRITE 高期间地址、DATA、ENW 不变。写后先撤 WRITE，保持 DATA，再主动 DATA=0，等待后关闭 ENW。读后 READ=1，ENR 保持接通到恢复结束，再关闭。ABORT、PG 丢失或 FIFO 满采用保持/回零/隔离退出；电源骤降的模拟安全不能由这个数字序列保证。
 
-64 位自由运行 tick 用于调度，结果的 64 位 pulse_id 从 0 编号；STATUS/DONE 的 pulse_count 统计已经发出的脉冲，包含异常退出时可能被截短/未保存的最后一次。ADC 标签在采样参考上升沿产生，延迟七周期后与下降沿捕获的码和 OTR 绑定。原始时间戳是 **FPGA 采样参考边沿的 tick**，不含线束传播与模拟响应的标定补偿；应在实验记录中另存这些实测延迟。capture phase 固定为半周期，不提供运行时相位扫描。当前实现的 100/50 MHz 比例和标签逻辑是配套设计，调整频率需同时修改约束、标签、PC 时间换算和仿真。
+64 位自由运行 tick 用于调度，结果的 64 位 pulse_id 从 0 编号；STATUS/DONE 的 pulse_count 统计已经发出的脉冲，包含异常退出时可能被截短/未保存的最后一次。ADC 标签在采样参考上升沿产生，匹配 ADC 的七周期流水线，再随下一上升沿接收的码和 OTR 一起转入控制域。RTL 在同一时钟沿读取更新前的 `tags[7]`，因此额外接收等待不会将样本标签错移一拍。原始时间戳是 **FPGA 采样参考边沿的 tick**，不含线束传播与模拟响应的标定补偿；应在实验记录中另存这些实测延迟。接收边沿固定，不提供运行时相位扫描。当前实现的 100/50 MHz 比例和标签逻辑是配套设计，调整频率需同时修改约束、标签、PC 时间换算和仿真。
 
 ## 8. 协议 v1
 
@@ -235,13 +251,24 @@ python scripts/check_design.py --lint
 
 ```powershell
 python scripts/run_sim.py
-# 也可 --test seq / adc / packet / faults / system 单独运行
+# 也可 --test seq / adc / packet / fifo / faults / system 单独运行
 # 按杜邦线初始预算检查系统功能模型：
 python scripts/run_sim.py --test system --adc-delay-ns 2
 python scripts/run_sim.py --test system --adc-delay-ns 9
 ```
 
 仿真覆盖全部 32 个地址、写 0/1、精确周期、各工作状态的 abort、PG 失效、实际 FIFO 满、busy/错误命令、CRC、ADC tPD=1/8 ns 时的七周期标签和 OTR、跨 2^32 的 120 s 调度、漏计划检测。长实验通过测试台推进 64 位时间验证，不模拟 120 亿个周期。系统仿真通过实际 UART 收发后，用 PC Decoder 核对结果。
+
+Windows 下也可直接运行本机 Vivado 自带的 XSim，**无需器件包、工程或实物 FPGA**：
+
+```powershell
+# 所有逻辑自检，系统模型的外部延迟为 9 ns：
+python scripts/run_vivado_sim.py --vivado-bin E:/App/AMDDesignTools/vivado2018/Vivado/2018.3/bin --adc-delay-ns 9
+# 单独验证 2 ns 端点的系统模型：
+python scripts/run_vivado_sim.py --vivado-bin E:/App/AMDDesignTools/vivado2018/Vivado/2018.3/bin --test system --adc-delay-ns 2
+```
+
+该入口会执行 xvlog/xelab/xsim，检查日志中的错误和每个测试的 PASS，并用 PC Decoder 验证系统输出。输出在 `build/xsim_native/adc_9000ps/` 或 `adc_2000ps/`。首次实际验证的 2/9 ns 系统日志与原始 UART 输出另保留在 `build/xsim_2018_3/`。已处理旧版 XSim 的默认 timescale 要求，以及 Windows batch 对 `ADC_DELAY_PS=数值` 参数的引用；这些是仿真启动兼容处理，不改变 RTL 脉冲配置。
 
 在 Vivado 外静态验证 Tcl：设置 `EDRAM_VIVADO_VALIDATE_ONLY=1` 后用 `tclsh vivado/run_project_mode.tcl`。这只检查文件、配置、阶段和路径，不代表综合通过。
 

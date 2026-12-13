@@ -12,7 +12,9 @@ module clock_reset(input wire sys_clk_p,sys_clk_n,rst_n,
   MMCME4_BASE #(.CLKIN1_PERIOD(5.0),.DIVCLK_DIVIDE(1),.CLKFBOUT_MULT_F(5.0),
     .CLKOUT0_DIVIDE_F(10.0),.CLKOUT1_DIVIDE(20),.STARTUP_WAIT("FALSE")) u_mmcm (
     .CLKIN1(clk_in),.CLKFBIN(fb_buf),.RST(!rst_n),.PWRDWN(1'b0),
-    .CLKFBOUT(fb),.CLKOUT0(ctrl_raw),.CLKOUT1(adc_raw),.LOCKED(locked));
+    .CLKFBOUT(fb),.CLKFBOUTB(),.CLKOUT0(ctrl_raw),.CLKOUT0B(),
+    .CLKOUT1(adc_raw),.CLKOUT1B(),.CLKOUT2(),.CLKOUT2B(),.CLKOUT3(),
+    .CLKOUT3B(),.CLKOUT4(),.CLKOUT5(),.CLKOUT6(),.LOCKED(locked));
   BUFG u_fb_buf(.I(fb),.O(fb_buf));
   BUFG u_ctrl_buf(.I(ctrl_raw),.O(clk_ctrl));
   BUFG u_adc_buf(.I(adc_raw),.O(clk_adc));

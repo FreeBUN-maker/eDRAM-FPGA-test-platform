@@ -1,6 +1,8 @@
 `default_nettype none
-// Related MMCM clocks: positive ADC edges tag apertures; negative edges capture
-// the 7-cycle-delayed parallel bus. STA must time both this bus and its transfer.
+// Related MMCM clocks: positive ADC edges tag apertures. On the NEXT positive
+// edge, capture the output from the preceding ADC update (7-cycle ADC pipeline).
+// Both always_ff blocks read the old tags[7], so the extra receive cycle does
+// not change aperture timestamps. STA times external arrival and hold paths.
 module adc_rx (
   input wire clk_ctrl, clk_adc, rst_ctrl_n, rst_adc_n,
   input wire [63:0] tick,
@@ -22,7 +24,7 @@ module adc_rx (
       for(int i=1;i<8;i++) tags[i]<=tags[i-1];
     end
   end
-  always_ff @(negedge clk_adc or negedge rst_adc_n) begin
+  always_ff @(posedge clk_adc or negedge rst_adc_n) begin
     if(!rst_adc_n) begin captured<=0; captured_tick<=0; toggle<=0; end
     else if(tags_valid[7]) begin captured<={adc_otr,adc_d}; captured_tick<=tags[7]; toggle<=~toggle; end
   end
