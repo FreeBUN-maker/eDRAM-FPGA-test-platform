@@ -1,5 +1,6 @@
 """Compile/run self-checking RTL with Icarus; Windows may use WSL Ubuntu."""
 import argparse
+import math
 from pathlib import Path
 import shutil
 import subprocess
@@ -23,14 +24,18 @@ def run(command, cwd):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--test', choices=('all', 'system', 'seq', 'adc', 'faults', 'packet'), default='all')
+    parser.add_argument('--adc-delay-ns', type=float, default=4.2, help='total external arrival delay for system model')
     args = parser.parse_args()
+    if not math.isfinite(args.adc_delay_ns) or args.adc_delay_ns<0:
+        parser.error('--adc-delay-ns must be finite and nonnegative')
     work = ROOT / 'build/sim'
     work.mkdir(parents=True, exist_ok=True)
     rtl = ['edram_pkg'] + [p.stem for p in (ROOT / 'rtl').glob('*.sv') if p.stem not in ('edram_pkg', 'clock_reset', 'top_edram')]
     tests = ('seq', 'adc', 'packet', 'faults', 'system') if args.test == 'all' else (args.test,)
     for test in tests:
         output = f'build/sim/{test}'
-        run(['iverilog', '-g2012', '-s', f'tb_{test}', '-o', output] +
+        generics = [f'-Ptb_system.ADC_DELAY_PS={round(args.adc_delay_ns*1000)}'] if test == 'system' else []
+        run(['iverilog', '-g2012', '-s', f'tb_{test}', '-o', output] + generics +
             [f'rtl/{name}.sv' for name in rtl] + ['sim/ad9235_model.sv', f'sim/tb_{test}.sv'], ROOT)
         run(['vvp', test], work)
         if test == 'system':

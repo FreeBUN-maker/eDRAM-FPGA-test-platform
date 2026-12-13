@@ -1,6 +1,6 @@
 `timescale 1ns/1ps
 `default_nettype none
-module tb_system;
+module tb_system #(parameter int ADC_DELAY_PS=4200);
   import edram_pkg::*;
   logic clk_ctrl=0,clk_adc=0,rst_ctrl_n=0,rst_adc_n=0;
   always #5 clk_ctrl=~clk_ctrl;
@@ -13,7 +13,8 @@ module tb_system;
   wire [4:0] pcb_addr;
   wire pcb_enw_n,pcb_write,pcb_data,pcb_enr_n,pcb_read_n;
   edram_core #(.PG_STABLE_CYCLES(8),.FIFO_DEPTH(4)) dut(.*);
-  ad9235_model #(.TPD_NS(4.2)) adc(.clk(clk_adc),.rst_n(rst_adc_n),
+  // Total external clock/data delay, with ideal FPGA I/O in behavioral sim.
+  ad9235_model #(.TPD_NS(ADC_DELAY_PS/1000.0)) adc(.clk(clk_adc),.rst_n(rst_adc_n),
     .tick(dut.tick),.data(adc_d),.otr(adc_otr));
   wire [7:0] rx_data;
   wire rx_valid,rx_error;
@@ -98,7 +99,7 @@ module tb_system;
     if(total_samples<100 || write_pulses!=3 || read_pulses!=5) $fatal(1,"unexpected operations w=%d r=%d",write_pulses,read_pulses);
     $fclose(f);
     f=$fopen("system.pass","w"); $fwrite(f,"PASS\n"); $fclose(f);
-    $display("PASS tb_system samples=%0d",total_samples); $finish;
+    $display("PASS tb_system samples=%0d external_delay_ps=%0d",total_samples,ADC_DELAY_PS); $finish;
   end
   initial begin #100_000_000; $fatal(1,"simulation timeout"); end
 endmodule

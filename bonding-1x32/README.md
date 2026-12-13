@@ -73,7 +73,27 @@ min = FPGA 时钟输出端到 ADC 的最小延迟 + ADC tPD_min + 数据返回�
 max = FPGA 时钟输出端到 ADC 的最大延迟 + ADC tPD_max + 数据返回最大延迟
 ```
 
-依据测量/可信器件边界和布线预算，在 Vivado Console 设置实际数值：
+对于当前计划的 **每根 5～10 cm 杜邦线**，仓库提供了初次调试配置：
+
+```tcl
+# 在 Vivado Tcl Console 直接执行；无需先 cd，也不需要连接 FPGA 才能构建。
+source E:/Files/SEC-Lab/eDRAM/FPGA-code/bonding-1x32/vivado/build_dupont_5_10cm.tcl
+```
+
+该入口设置 **min=2.0 ns、max=9.0 ns**，依次创建/打开工程、加入源码和约束、分别以 2 ns/9 ns 外部延迟运行系统仿真、综合、布局布线、检查时序并生成 bitstream。默认复用工程，不删除项目，不自动下载 FPGA。完整入口见 [build_dupont_5_10cm.tcl](vivado/build_dupont_5_10cm.tcl)。如需改变并行任务数，可在 source 前设置 `set ::EDRAM_VIVADO_JOBS 4`。
+
+**这是基于假设的初始预算，不是实测或厂商保证的整套接口指标。** 估算组成如下：
+
+- ADC 本体：AD9235 Rev.D 第 5 页 Figure 2 标注 tPD=2～6 ns；第 4 页表格的 3.5 ns 为典型值，输出延迟测量条件为每位负载 5 pF、50% 电平交叉点。见 [官方数据手册](https://www.analog.com/media/en/technical-documentation/data-sheets/AD9235.pdf)。
+- 杜邦线：假设传播延迟约 5～7 ps/mm，每根 50～100 mm 为约 0.25～0.70 ns；时钟去程加数据回程为约 0.50～1.40 ns。5～7 ps/mm 是工程估算假设，不是已取得的杜邦线厂家规格。
+- 两块 PCB 的时钟去程与数据回程总传播延迟，暂假设不超过 1.0 ns。作为量级参考，FR4 常见约 140～180 ps/in，即 5.5～7.1 ps/mm；1 ns 约对应累计 14 cm 的保守走线预算。现有网表未提取线长，这一项尚未核实。参考 [SiTime AN10002](https://www.sitime.com/support/resource-library/application-notes/an10002-termination-recommendations-single-ended)。
+- 上界预留额外 0.6 ns：`6.0 + 1.4 + 1.0 + 0.6 = 9.0 ns`。下界保守采用 2.0 ns，不把正的线缆/PCB 传播延迟计入下界。
+
+这 0.6 ns 预留不能证明任意杜邦线负载、振铃或串扰都已覆盖；如 PCB 路径超过假设、线长增加或波形稳定更慢，需要更新预算。尽量缩短时钟线并靠近地线，数据线尽量等长，并连接足够的共地回流线。50 MHz 下半周期只有 10 ns，9 ns 外部上界是否可行仍取决于 FPGA I/O、内部布线和 setup/hold；若脚本报告时序失败，不应缩小 max 来绕过检查。
+
+以预算范围运行的功能仿真使用理想 FPGA 时钟/I/O，只验证这些延迟假设下的功能与标签；FPGA 实际路径由实现后的 STA 检查，模拟波形与杜邦线信号完整性仍需上板验证。每次仿真的 PASS 和 UART 日志分别保存在工程 `reports/` 下。
+
+已有测量或更准确的预算时，也可以手工指定，替换上面的初始配置：
 
 ```tcl
 # 将下面两行右侧分别填为实际确定的数字（ns）：
@@ -83,11 +103,11 @@ set ::EDRAM_VIVADO_STAGES {project sources constraints synth impl bitstream}
 source vivado/run_project_mode.tcl
 ```
 
-缺少这两个值时，脚本允许仿真/探索性综合，但拒绝实现及生成 bitstream。数值会写入工程内的 `adc_budget.xdc`，重开 `.xpr` 后仍可使用。手工建工程也应先加入这个 budget XDC，再加入 `constraints/adc_timing.xdc`；仅添加 board XDC 不够。
+缺少这两个值时，脚本允许仿真/探索性综合，但拒绝实现及生成 bitstream。数值和初始预算说明会写入工程内的 `adc_budget.xdc`，重开 `.xpr` 后仍可使用。若配置了延迟预算，仿真阶段自动检查 min/max 两个端点；未配置时按默认 4.2 ns 功能模型运行。Tcl 显式设置优先于同名环境变量。手工建工程也应先加入这个 budget XDC，再加入 `constraints/adc_timing.xdc`；仅添加 board XDC 不够。
 
 ADC generated clock 以转发端口为参考，input delay 参考上升更新沿，下降捕获由相关时钟关系表达。ADC 路径没有 false path。异步 UART、按键和 PG 单独处理。这里给出约束模型，不能替代实际签核。若半周期余量不足，需要修改时钟/捕获方案并重新验证标签与时序，不能随意改 MMCM 相位后沿用现有时间解释。
 
-脚本布局布线后生成 `reports/` 下的 timing、clocks、clock_interaction、CDC、DRC 报告，并检查最差 setup/hold slack；失败时拒绝继续。还需人工检查未约束路径、CDC、控制 GPIO 的布线延迟/偏斜和电气 DRC。控制 GPIO 是外部开关的异步控制，没有下游同步接收时钟；脉宽和模拟建立时间必须在 pad 上测量。
+脚本布局布线后生成 `reports/` 下的 timing、clocks、clock_interaction、CDC、DRC 报告，以及专门的 `adc_max.rpt`（setup）和 `adc_min.rpt`（hold），并检查全设计及 13 根 ADC 输入逐条路径的 setup/hold slack；失败或找不到 ADC 时序路径时拒绝继续。还需人工检查未约束路径、CDC、控制 GPIO 的布线延迟/偏斜和电气 DRC。控制 GPIO 是外部开关的异步控制，没有下游同步接收时钟；脉宽和模拟建立时间必须在 pad 上测量。
 
 生成文件为 `build/vivado/edram_bonding_1x32/top_edram.bit`。用 Hardware Manager → Open Target → Program Device 下载到 PL。该 `.bit` 用于 JTAG 临时下载，不是完整的上电启动镜像。
 
@@ -216,6 +236,9 @@ python scripts/check_design.py --lint
 ```powershell
 python scripts/run_sim.py
 # 也可 --test seq / adc / packet / faults / system 单独运行
+# 按杜邦线初始预算检查系统功能模型：
+python scripts/run_sim.py --test system --adc-delay-ns 2
+python scripts/run_sim.py --test system --adc-delay-ns 9
 ```
 
 仿真覆盖全部 32 个地址、写 0/1、精确周期、各工作状态的 abort、PG 失效、实际 FIFO 满、busy/错误命令、CRC、ADC tPD=1/8 ns 时的七周期标签和 OTR、跨 2^32 的 120 s 调度、漏计划检测。长实验通过测试台推进 64 位时间验证，不模拟 120 亿个周期。系统仿真通过实际 UART 收发后，用 PC Decoder 核对结果。
