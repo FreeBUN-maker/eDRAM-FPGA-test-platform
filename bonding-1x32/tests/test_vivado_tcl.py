@@ -81,6 +81,7 @@ class VivadoTclTests(unittest.TestCase):
                 switch -- $key {
                     PROGRESS {return 100%}
                     STATUS {return Complete}
+                    verilog_define {return {}}
                     SLACK {
                         if {$::stub_bad_adc && $obj eq {adc_d[3]}} {return -0.1}
                         return 0.5

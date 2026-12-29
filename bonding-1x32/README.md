@@ -2,7 +2,7 @@
 
 本仓库为 AXU5EVB-E（`xczu5ev-sfvc784-2-i`）与 **母版_1x32** 实现纯 PL 测试逻辑，以及 Python UART 命令行工具。依据 [Verilog 实现指导](FPGA-instruction/FPGA-Verilog实现指导.md)、[引脚规划](FPGA-instruction/fpga_pin_plan.csv) 和 [单元地址表](FPGA-instruction/cell_address_map.csv) 编写；UART 底层复用 `../no-bonding` 的收发模块，Vivado 流程参考其 project-mode Tcl。
 
-支持指定单元写 0/1、单次读、写一次后按固定周期连续读、ABORT、状态查询、原始 ADC 窗口抽取和 CSV 记录。默认实验为 **写一次、每 1 ms 读一次、持续 120 s**。控制时钟 100 MHz，ADC 连续 50 MHz，UART **1,000,000 baud、8N1、无流控**。
+支持指定单元写 0/1、单次读、写一次后按固定周期连续读、ABORT、状态查询、原始 ADC 窗口抽取和 CSV 记录。默认实验为 **写一次、每 1 ms 读一次、持续 120 s**。标准版控制时钟 100 MHz，ADC 连续 50 MHz。降频 R2W 调试版见下文。UART **1,000,000 baud、8N1、无流控**。
 
 **已于 2026-12-13 使用本机 Vivado 2018.3 完成目标器件的仿真、综合、布局布线和 bitstream 生成。** 2 ns/9 ns 两端点的 UART 系统仿真及 PC 解码核对通过，序列器、ADC、FIFO、协议解析和异常退出自检通过；实现后的 setup/hold 时序检查通过，具体结果见第 3 节。尚未下载 FPGA 或验证实板。尤其 WRITE 的 60 ns 数字命令不代表 U34 输出的 WWL 已满足 <80 ns；正式短脉冲测试必须先测实际 WWL/WBL/RBL。代码复位后不 arm，PC 操作需要显式传入 `--hardware-confirmed`。
 
@@ -179,6 +179,19 @@ DRC 和 bitstream 生成检查结果为 **0 Errors、1 Warning（PDRC-153）、0
 
 已生成的工程入口是 `build/vivado/edram_bonding_1x32/edram_bonding_1x32.xpr`，本次 `.bit` 大小为 7,797,805 字节。完整 Vivado 日志在 `build/vivado_2018_3.log`，两端点仿真的 PASS 标记、UART 字节和时序/CDC/DRC 报告均在工程的 `reports/` 目录。生成成功只证明该预算下的数字实现通过，2～9 ns 仍需用真实线束确认。
 
+### 降频 R2W 调试版
+
+降频版的控制时钟为 **20 MHz**，ADC 采样时钟为 **10 MHz**。控制 tick 为 **50 ns**，ADC 每 **100 ns** 采样一次。默认读写各 6 个控制周期，即 **300 ns** 命令脉宽，可用于观察写驱动建立和读出饱和。正式短脉冲实验仍使用标准版。`status` 应报告 `ctrl_hz=20000000`、`adc_hz=10000000` 和 `baud=1000000`。
+
+从仓库根目录在 Vivado Tcl Console 执行：
+
+```tcl
+set ::EDRAM_VIVADO_CLOCK_PROFILE slow
+source vivado/build_dupont_5_10cm.tcl
+```
+
+调试版生成在 `build/vivado/edram_bonding_1x32_20mhz_10mhz/top_edram.bit`。标准版的 `EDRAM_VIVADO_CLOCK_PROFILE` 为 `standard`。PC 脚本从 `STATUS` 获取实际控制频率，默认重复间隔和总时长仍为 1 ms 和 120 s。JSON 中显式指定的 `period_ticks`、`duration_ticks` 按原始 tick 使用。降频复测时可省略这两个字段，或用 `--period-us`、`--seconds` 指定物理时间。
+
 ## 4. 安装 PC 工具
 
 建议 Python 3.10 或更新版本。以下命令在仓库根目录的 PowerShell 运行：
@@ -238,9 +251,9 @@ python pc/edram_uart.py --port COM7 --config pc/config.example.json configure
 python pc/edram_uart.py --port COM7 --hardware-confirmed --config pc/config.example.json --seconds 120 12 1 run
 ```
 
-未给出的 JSON 字段使用默认值；可只写需要覆盖的字段。命令行 `--seconds`、`--period-us`、`--raw-every` 优先于 JSON。全部时间计数为控制时钟周期，1 tick=10 ns；一个 ADC 采样间隔=2 ticks。
+未给出的 JSON 字段使用默认值；可只写需要覆盖的字段。命令行 `--seconds`、`--period-us`、`--raw-every` 优先于 JSON。全部时间计数为控制时钟周期，标准版每 tick 为 10 ns，降频版每 tick 为 50 ns。一个 ADC 采样间隔为 2 ticks。
 
-主要配置及默认值：WRITE/READ 各 6 cycles（60 ns），隔离/地址/接零各 20，写数据建立/保持/主动回零各 50，读基线 40，读恢复 80，脉冲前 4 点、从脉冲开始及之后 12 点，每 100 次读保留一组原始窗口（pulse 0 始终保留，`raw_every=0` 则全部关闭）。完整字段见 [config.example.json](pc/config.example.json)。原始窗口从 `pulse_tick - 2*pre_samples` 起，到 `pulse_tick + 2*post_samples` 前结束。
+主要配置及默认值：WRITE/READ 各 6 cycles（标准版 60 ns，降频版 300 ns），隔离/地址/接零各 20，写数据建立/保持/主动回零各 50，读基线 40，读恢复 80，脉冲前 4 点、从脉冲开始及之后 12 点，每 100 次读保留一组原始窗口（pulse 0 始终保留，`raw_every=0` 则全部关闭）。完整字段见 [config.example.json](pc/config.example.json)。原始窗口从 `pulse_tick - 2*pre_samples` 起，到 `pulse_tick + 2*post_samples` 前结束。
 
 PC/FPGA 均拒绝零时长、WRITE/READ ≥8 cycles、超过 32 点窗口、建立/恢复时间不足、周期不足 2000 ticks（20 µs）或不足以容纳采集窗口、持续时间小于周期等配置。周期可设得比串口承载能力更快，但这会触发 FIFO 满并停止，不能用来获得无损高速记录。
 
@@ -290,7 +303,7 @@ FIFO 默认 128 条 BRAM 记录加输出暂存。RAM 读写不使用异步复位
 
 空闲/复位：`ENW=1, ENR=1, WRITE=0, DATA=0, READ=1`。更改地址前关闭两组列路径；WRITE 高期间地址、DATA、ENW 不变。写后先撤 WRITE，保持 DATA，再主动 DATA=0，等待后关闭 ENW。读后 READ=1，ENR 保持接通到恢复结束，再关闭。ABORT、PG 丢失或 FIFO 满采用保持/回零/隔离退出；电源骤降的模拟安全不能由这个数字序列保证。
 
-64 位自由运行 tick 用于调度，结果的 64 位 pulse_id 从 0 编号；STATUS/DONE 的 pulse_count 统计已经发出的脉冲，包含异常退出时可能被截短/未保存的最后一次。ADC 标签在采样参考上升沿产生，匹配 ADC 的七周期流水线，再随下一上升沿接收的码和 OTR 一起转入控制域。RTL 在同一时钟沿读取更新前的 `tags[7]`，因此额外接收等待不会将样本标签错移一拍。原始时间戳是 **FPGA 采样参考边沿的 tick**，不含线束传播与模拟响应的标定补偿；应在实验记录中另存这些实测延迟。接收边沿固定，不提供运行时相位扫描。当前实现的 100/50 MHz 比例和标签逻辑是配套设计，调整频率需同时修改约束、标签、PC 时间换算和仿真。
+64 位自由运行 tick 用于调度，结果的 64 位 pulse_id 从 0 编号；STATUS/DONE 的 pulse_count 统计已经发出的脉冲，包含异常退出时可能被截短/未保存的最后一次。ADC 标签在采样参考上升沿产生，匹配 ADC 的七周期流水线，再随下一上升沿接收的码和 OTR 一起转入控制域。RTL 在同一时钟沿读取更新前的 `tags[7]`，因此额外接收等待不会将样本标签错移一拍。原始时间戳是 **FPGA 采样参考边沿的 tick**，不含线束传播与模拟响应的标定补偿；应在实验记录中另存这些实测延迟。接收边沿固定，不提供运行时相位扫描。标准版和降频版均保持 2:1 的控制与 ADC 时钟关系。ADC 转发时钟约束随 MMCM 输出更新，采样标签仍以控制 tick 记录。
 
 ## 8. 协议 v1
 

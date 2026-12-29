@@ -59,6 +59,7 @@ class Link:
 class Capture:
     def __init__(self, directory, ua_per_code=None, threshold=None, polarity=1):
         self.directory = directory
+        self.ctrl_hz = CLK_HZ
         self.files = []
         self.summary = self.writer('results.csv', ('cell_pa', 'cell_id', 'write_bit', 'pulse_id',
             't_since_write_s', 'pulse_tick', 'baseline_code', 'pulse_code', 'delta_code',
@@ -99,7 +100,7 @@ class Capture:
         cell_id = r['cell_id']
         cell_pa = CELL_PHYSICAL_ADDRESSES.get(cell_id, '')
         self.summary.writerow(dict(cell_pa=cell_pa, cell_id=cell_id, write_bit=r['write_bit'] if flags & 8 else '',
-            pulse_id=r['pulse_id'], t_since_write_s=(r['pulse_tick'] - r['write_end']) / CLK_HZ if flags & 8 else '',
+            pulse_id=r['pulse_id'], t_since_write_s=(r['pulse_tick'] - r['write_end']) / self.ctrl_hz if flags & 8 else '',
             pulse_tick=r['pulse_tick'], baseline_code=r['baseline_code'], pulse_code=r['pulse_code'],
             delta_code=delta, current_uA=delta * self.ua_per_code if valid and self.ua_per_code is not None else '',
             decision=int(self.polarity * delta >= self.threshold) if valid and self.threshold is not None else '',
@@ -112,7 +113,7 @@ class Capture:
         if self.rows % 1000 == 0:
             for handle in self.files:
                 handle.flush()
-            print(f'{self.rows} pulses, t={(r["pulse_tick"]-r["write_end"])/CLK_HZ:.3f}s')
+            print(f'{self.rows} pulses, t={(r["pulse_tick"]-r["write_end"])/self.ctrl_hz:.3f}s')
 
     def close(self):
         for handle in self.files:
@@ -216,7 +217,7 @@ def run_capture(link, capture, args, cfg, metadata):
     link.on_event = capture.event
     op = {'write': WRITE, 'read': READ, 'run': RUN}[args.command]
     write_bit = b'' if op == READ else bytes([args.bit])
-    timeout = (cfg.duration_ticks / CLK_HZ if op == RUN else 0) + 15
+    timeout = (cfg.duration_ticks / capture.ctrl_hz if op == RUN else 0) + 15
     batch = getattr(args, 'all', False)
     cells = CELLS_BY_ADDRESS if batch else (args.cell,)
     if batch:
@@ -270,17 +271,7 @@ def main(argv=None):
         for port in comports():
             print(f'{port.device}: {port.description}')
         return 0
-    cfg = Config()
-    if hasattr(a, 'config'):
-        overrides = json.loads(a.config.read_text(encoding='utf-8')) if a.config else {}
-        cfg = Config(**(asdict(cfg) | overrides))
-        if a.seconds is not None:
-            cfg.duration_ticks = round(a.seconds * CLK_HZ)
-        if a.period_us is not None:
-            cfg.period_ticks = round(a.period_us * CLK_HZ / 1e6)
-        if a.raw_every is not None:
-            cfg.raw_every = a.raw_every
-        cfg.validate()
+    overrides = json.loads(a.config.read_text(encoding='utf-8')) if getattr(a, 'config', None) else {}
     experiment = a.command in ('write', 'read', 'run')
     capture = raw = None
     metadata = {'started_utc': datetime.now(timezone.utc).isoformat(), 'command': vars(a).copy()}
@@ -298,6 +289,20 @@ def main(argv=None):
             if metadata['initial_status']['baud'] != a.baud:
                 raise ValueError('bitstream baud mismatch')
             if experiment or a.command == 'configure':
+                ctrl_hz = metadata['initial_status']['ctrl_hz']
+                adc_hz = metadata['initial_status']['adc_hz']
+                if adc_hz <= 0 or ctrl_hz != 2 * adc_hz:
+                    raise ValueError('expected a 2:1 FPGA control-to-ADC clock ratio')
+                if capture:
+                    capture.ctrl_hz = ctrl_hz
+                defaults = Config(period_ticks=round(ctrl_hz / 1000), duration_ticks=ctrl_hz * 120)
+                cfg = Config(**(asdict(defaults) | overrides))
+                if a.seconds is not None:
+                    cfg.duration_ticks = round(a.seconds * ctrl_hz)
+                if a.period_us is not None:
+                    cfg.period_ticks = round(a.period_us * ctrl_hz / 1e6)
+                if a.raw_every is not None:
+                    cfg.raw_every = a.raw_every
                 metadata['configured_status'] = link.command(CONFIG, cfg.pack())
             if experiment or a.command == 'arm':
                 metadata['armed_status'] = link.command(ARM, b'ARM1')

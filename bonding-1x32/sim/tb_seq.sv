@@ -70,16 +70,16 @@ module tb_seq;
     @(negedge clk); overflow=1;
     @(negedge clk); overflow=0;
     wait(done); @(negedge clk); check_idle(); if(reason!=3) $fatal(1,"overflow reason");
-    // Cross 2^32 and reach a 120s end time without simulating 12e9 cycles.
-    reset(); config_in=defaults(); config_in.period_ticks=64'd4_000_000_000;
+    // Cross 2^32 and reach the 120s end using direct tick jumps.
+    reset(); config_in=defaults(); config_in.period_ticks=64'(CLK_HZ)*40;
     dut.tick=64'hffff_ff80;
     launch(2); await_state(dut.RWAIT);
-    if(dut.end_tick-write_end!=64'd12_000_000_000) $fatal(1,"120s truncation");
+    if(dut.end_tick-write_end!=64'(CLK_HZ)*120) $fatal(1,"120s truncation");
     previous_tick=pulse_tick;
     for(int i=0;i<2;i++) begin
       @(negedge clk); dut.tick=dut.next_tick-64'(config_in.baseline_cycles);
       wait(capture_start); @(negedge clk);
-      if(pulse_tick-previous_tick!=64'd4_000_000_000) $fatal(1,"absolute schedule");
+      if(pulse_tick-previous_tick!=config_in.period_ticks) $fatal(1,"absolute schedule");
       previous_tick=pulse_tick;
       await_state(dut.RWAIT);
     end

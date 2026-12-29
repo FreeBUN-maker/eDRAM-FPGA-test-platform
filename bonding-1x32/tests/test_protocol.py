@@ -69,8 +69,10 @@ class CliTests(unittest.TestCase):
             mapping = sorted(csv.DictReader(file), key=lambda row: int(row['addr_decimal']))
         cells = [int(row['cell_id']) for row in mapping]
 
-        for operation, op, bit, fail_at in (('read', READ, [], None), ('write', WRITE, ['1'], None),
-                                             ('read', READ, [], 2)):
+        for operation, op, bit, fail_at, ctrl_hz in (
+            ('read', READ, [], None, CLK_HZ), ('write', WRITE, ['1'], None, CLK_HZ),
+            ('read', READ, [], 2, 20_000_000),
+        ):
             with self.subTest(operation=operation, fail_at=fail_at), tempfile.TemporaryDirectory() as folder:
                 clock = SimpleNamespace(now=0.0)
 
@@ -98,17 +100,20 @@ class CliTests(unittest.TestCase):
                         packet, = Decoder().feed(data)
                         command = packet.payload[0]
                         self.commands.append(command)
-                        ack = struct.pack('<6B5I3Q', command, 0, 1, 0, 1, 0, CLK_HZ, 50_000_000,
+                        ack = struct.pack('<6B5I3Q', command, 0, 1, 0, 1, 0, ctrl_hz, ctrl_hz // 2,
                                           1_000_000, 0, 0, 0, 0, 0) + Config().pack()
                         self.pending.extend(frame(ACK, packet.sequence, ack))
+                        if command == CONFIG:
+                            self.config = Config.unpack(packet.payload[1:])
                         if command not in (READ, WRITE):
                             return
                         reason = 2 if len(self.operations) == fail_at else 0
                         self.operations.append((packet.payload[1:], clock.now))
                         count = int(command == READ and reason == 0)
                         if count:
-                            result = struct.pack('<BBH4QHHIIHHH', packet.payload[1], 0, 6,
-                                                 0, 0, 100, 96, 1, 6, 0, 0, 2048, 2100, 2100)
+                            result = struct.pack('<BBH4QHHIIHHH', packet.payload[1], 0, 14,
+                                                 0, 0, ctrl_hz // 10, ctrl_hz // 10 - 4,
+                                                 1, 6, 0, 0, 2048, 2100, 2100)
                             self.pending.extend(frame(RESULT, self.sequence, result))
                             self.sequence += 1
                         self.pending.extend(frame(DONE, self.sequence, struct.pack('<BQQII', reason, 200, count, 0, 0)))
@@ -125,6 +130,8 @@ class CliTests(unittest.TestCase):
                 expected = cells if fail_at is None else cells[:fail_at + 1]
                 self.assertEqual(code, int(fail_at is not None))
                 self.assertEqual(port.commands, [STATUS, CONFIG, ARM, *([op] * len(expected)), STATUS])
+                self.assertEqual(port.config.period_ticks, ctrl_hz // 1000)
+                self.assertEqual(port.config.duration_ticks, ctrl_hz * 120)
                 write_data = bytes(map(int, bit))
                 self.assertEqual([payload for payload, _ in port.operations],
                                  [bytes([cell]) + write_data for cell in expected])
@@ -150,8 +157,12 @@ class CliTests(unittest.TestCase):
                     with (capture / name).open(encoding='utf-8', newline='') as file:
                         reader = csv.DictReader(file)
                         self.assertEqual(reader.fieldnames[:2], ['cell_pa', 'cell_id'])
-                        self.assertEqual([(int(row['cell_pa']), int(row['cell_id'])) for row in reader],
+                        rows = list(reader)
+                        self.assertEqual([(int(row['cell_pa']), int(row['cell_id'])) for row in rows],
                                          list(enumerate(result_cells)))
+                        if name == 'results.csv':
+                            self.assertEqual([float(row['t_since_write_s']) for row in rows],
+                                             [0.1] * len(result_cells))
 
 
 class ProtocolTests(unittest.TestCase):

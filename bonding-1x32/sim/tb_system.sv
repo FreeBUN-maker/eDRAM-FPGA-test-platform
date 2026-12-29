@@ -3,9 +3,15 @@
 module tb_system #(parameter int ADC_DELAY_PS=4200);
   import edram_pkg::*;
   logic clk_ctrl=0,clk_adc=0,rst_ctrl_n=0,rst_adc_n=0;
-  always #5 clk_ctrl=~clk_ctrl;
+  localparam realtime CTRL_HALF_NS=500_000_000.0/CLK_HZ;
+  localparam realtime ADC_HALF_NS=500_000_000.0/ADC_HZ;
+  localparam int UART_BIT_CYCLES=CLK_HZ/BAUD;
+  always #(CTRL_HALF_NS) clk_ctrl=~clk_ctrl;
   // Align positive ADC and control edges, as in the MMCM configuration.
-  initial begin #5; forever begin clk_adc=1; #10; clk_adc=0; #10; end end
+  initial begin
+    #(CTRL_HALF_NS);
+    forever begin clk_adc=1; #(ADC_HALF_NS); clk_adc=0; #(ADC_HALF_NS); end
+  end
   logic uart_rx=1,power_good=0;
   wire uart_tx;
   wire [11:0] adc_d;
@@ -52,9 +58,9 @@ module tb_system #(parameter int ADC_DELAY_PS=4200);
     old_w=pcb_write; old_r=!pcb_read_n;
   end
   task automatic byte_send(input logic [7:0] value);
-    @(negedge clk_ctrl); uart_rx=0; repeat(100) @(negedge clk_ctrl);
-    for(int i=0;i<8;i++) begin uart_rx=value[i]; repeat(100) @(negedge clk_ctrl); end
-    uart_rx=1; repeat(100) @(negedge clk_ctrl);
+    @(negedge clk_ctrl); uart_rx=0; repeat(UART_BIT_CYCLES) @(negedge clk_ctrl);
+    for(int i=0;i<8;i++) begin uart_rx=value[i]; repeat(UART_BIT_CYCLES) @(negedge clk_ctrl); end
+    uart_rx=1; repeat(UART_BIT_CYCLES) @(negedge clk_ctrl);
   endtask
   logic [31:0] seq=0;
   task automatic command(input logic [15:0] n,input logic [959:0] p,input logic corrupt=0);
@@ -72,7 +78,7 @@ module tb_system #(parameter int ADC_DELAY_PS=4200);
     end
     byte_send(crc[7:0]^{7'd0,corrupt}); byte_send(crc[15:8]);
     // ACK is 104 bytes. This also lets single operations finish and drain.
-    repeat(250_000) @(negedge clk_ctrl);
+    repeat(CLK_HZ/400) @(negedge clk_ctrl);
   endtask
   config_t c;
   logic [959:0] p;
@@ -87,20 +93,20 @@ module tb_system #(parameter int ADC_DELAY_PS=4200);
     c=defaults(); c.period_ticks=200_000; c.duration_ticks=600_000; c.raw_every=1;
     p=0; p[7:0]=CONFIG; p[8+:336]=c;
     command(43,p);
-    c.write_cycles=8; p[8+:336]=c; command(43,p); // invalid 80ns
+    c.write_cycles=8; p[8+:336]=c; command(43,p); // invalid cycle count
     p=0; p[7:0]=ARM; p[8+:32]=32'h314d5241; command(5,p);
     command(3,960'h010004); // write1
     command(2,960'h0005); // read0
     command(3,960'h000b04); // write0 cell11
     command(2,960'h0b05); // read11
-    command(3,960'h010c06); // run cell12 bit1 (3ms sim duration)
-    // Wait for queued records and DONE after the last command's 2.5ms pause.
+    command(3,960'h010c06); // run cell12 bit1
+    // Wait for all three periods and queued UART records.
     repeat(700_000) @(negedge clk_ctrl);
     if(total_samples<100 || write_pulses!=3 || read_pulses!=5) $fatal(1,"unexpected operations w=%d r=%d",write_pulses,read_pulses);
     $fclose(f);
     f=$fopen("system.pass","w"); $fwrite(f,"PASS\n"); $fclose(f);
     $display("PASS tb_system samples=%0d external_delay_ps=%0d",total_samples,ADC_DELAY_PS); $finish;
   end
-  initial begin #100_000_000; $fatal(1,"simulation timeout"); end
+  initial begin #150_000_000; $fatal(1,"simulation timeout"); end
 endmodule
 `default_nettype wire

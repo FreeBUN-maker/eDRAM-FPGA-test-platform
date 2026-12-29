@@ -1,5 +1,5 @@
 `default_nettype none
-module edram_core #(parameter int PG_STABLE_CYCLES=1_000_000, FIFO_DEPTH=128)(
+module edram_core #(parameter int PG_STABLE_CYCLES=edram_pkg::CLK_HZ/100, FIFO_DEPTH=128)(
   input wire clk_ctrl, clk_adc, rst_ctrl_n, rst_adc_n,
   input wire uart_rx, power_good,
   output wire uart_tx,
@@ -21,7 +21,7 @@ module edram_core #(parameter int PG_STABLE_CYCLES=1_000_000, FIFO_DEPTH=128)(
   wire [31:0] cmd_seq;
   wire [15:0] cmd_len;
   wire [959:0] cmd_payload;
-  packet_rx u_parser(.clk(clk_ctrl),.rst_n(rst_ctrl_n),.valid(rx_valid),
+  packet_rx #(.TIMEOUT(CLK_HZ/500)) u_parser(.clk(clk_ctrl),.rst_n(rst_ctrl_n),.valid(rx_valid),
     .framing_error(rx_error),.data(rx_byte),.ready(cmd_ready),.error(crc_error),
     .seq(cmd_seq),.length(cmd_len),.payload(cmd_payload));
   (* ASYNC_REG="TRUE" *) logic pg_meta,pg_sync;

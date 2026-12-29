@@ -30,7 +30,17 @@ namespace eval edram_project {
     foreach stage $stages {
       if {$stage ni {project sources constraints simulate synth impl bitstream}} {error "Unknown stage: $stage"}
     }
-    set dir [file normalize [file join $root [option PROJECT_DIR build/vivado/$project(name)]]]
+    set profile [option CLOCK_PROFILE standard]
+    set default_dir build/vivado/$project(name)
+    switch -- $profile {
+      standard {set clock_defines {}}
+      slow {
+        set clock_defines {EDRAM_SLOW_R2W}
+        append default_dir _20mhz_10mhz
+      }
+      default {error "Unknown CLOCK_PROFILE: $profile (expected standard or slow)"}
+    }
+    set dir [file normalize [file join $root [option PROJECT_DIR $default_dir]]]
     # Recreate is restricted to descendants of this repository's build/ directory.
     set recreate [option RECREATE 0]
     if {$recreate} {
@@ -62,7 +72,7 @@ namespace eval edram_project {
     foreach file {constraints/board.xdc constraints/adc_timing.xdc sim/tb_system.sv sim/ad9235_model.sv} {
       if {![file exists [file join $root $file]]} {error "Missing $file"}
     }
-    puts "eDRAM project=$project(name) part=$project(part) top=$project(top) stages=$stages dir=$dir"
+    puts "eDRAM project=$project(name) part=$project(part) top=$project(top) clock_profile=$profile stages=$stages dir=$dir"
     if {$delay_budget_present} {
       puts "ADC external budget: $::EDRAM_ADC_DELAY_MIN .. $::EDRAM_ADC_DELAY_MAX ns (input assumptions, not hardware certification)"
     }
@@ -83,6 +93,12 @@ namespace eval edram_project {
       set_property part $project(part) [current_project]
       set_property default_lib $project(default_library) [current_project]
     } elseif {[current_project -quiet] eq ""} {open_project [file join $dir $project(name).xpr]}
+    foreach fileset {sources_1 sim_1} {
+      set fs [get_filesets $fileset]
+      set defines [get_property verilog_define $fs]
+      set defines [lsearch -all -inline -not -exact $defines EDRAM_SLOW_R2W]
+      set_property verilog_define [concat $defines $clock_defines] $fs
+    }
     if {"sources" in $stages} {
       add_files -norecurse $sources
       set_property file_type SystemVerilog [get_files $sources]

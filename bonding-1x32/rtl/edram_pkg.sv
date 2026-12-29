@@ -1,6 +1,13 @@
 `default_nettype none
 package edram_pkg;
-  localparam int CLK_HZ=100_000_000, ADC_HZ=50_000_000, BAUD=1_000_000;
+  // Keep the control-to-ADC clock ratio at 2:1 for aperture tags.
+  localparam int CLK_HZ =
+    `ifdef EDRAM_SLOW_R2W
+      20_000_000;
+    `else
+      100_000_000;
+    `endif
+  localparam int ADC_HZ=CLK_HZ/2, BAUD=1_000_000;
   localparam int MAX_PAYLOAD=120, CFG_BYTES=42;
   localparam logic [7:0] CMD=8'h10, ACK=8'h11, RESULT=8'h20, DONE=8'h21;
   localparam logic [7:0] PING=0, STATUS=1, CONFIG=2, ARM=3,
@@ -21,7 +28,7 @@ package edram_pkg;
     c.addr_cycles=20; c.connect_cycles=20; c.setup_cycles=50;
     c.hold_cycles=50; c.zero_cycles=50; c.baseline_cycles=40;
     c.recover_cycles=80; c.pre_samples=4; c.post_samples=12;
-    c.period_ticks=64'd100_000; c.duration_ticks=64'd12_000_000_000;
+    c.period_ticks=64'(CLK_HZ)/1000; c.duration_ticks=64'(CLK_HZ)*120;
     c.raw_every=100; return c;
   endfunction
   function automatic logic valid_config(input config_t c);
