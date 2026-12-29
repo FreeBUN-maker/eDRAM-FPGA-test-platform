@@ -1,17 +1,157 @@
+from contextlib import nullcontext, redirect_stderr, redirect_stdout
 import csv
 from dataclasses import asdict
 import io
+import json
 from pathlib import Path
 import random
 import struct
 import sys
 import tempfile
 import time
+from types import SimpleNamespace
 import unittest
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'pc'))
 from protocol import *
-from edram_uart import Capture, Link
+from edram_uart import Capture, Link, main, parse_args
+
+
+class CliTests(unittest.TestCase):
+    def test_operation_last_matches_original_argument_order(self):
+        cases = (
+            ('ports', [], []),
+            ('ping', [], []),
+            ('status', [], []),
+            ('abort', [], []),
+            ('disarm', [], []),
+            ('arm', [], ['--hardware-confirmed']),
+            ('write', ['11', '0'], ['--hardware-confirmed', '--out', 'run']),
+            ('read', ['11'], ['--hardware-confirmed', '--threshold', '20']),
+            ('run', ['11', '1'], ['--hardware-confirmed', '--seconds', '120',
+                                '--capture-root', 'read', '--polarity', '-1']),
+            ('configure', [], ['--config', 'status', '--raw-every', '5']),
+        )
+        for command, operands, options in cases:
+            with self.subTest(command=command):
+                shared = [] if command == 'ports' else ['--port', 'COM7', '--baud', '1000000']
+                original = parse_args([*shared, command, *operands, *options])
+                trailing = parse_args([*shared, *options, *operands, command])
+                self.assertEqual(trailing.command, command)
+                self.assertEqual(trailing, original)
+
+    def test_operation_last_requires_hardware_confirmation(self):
+        with redirect_stderr(io.StringIO()) as stderr, self.assertRaises(SystemExit) as error:
+            parse_args(['--port', 'COM7', '11', '1', 'run'])
+        self.assertEqual(error.exception.code, 2)
+        self.assertIn('--hardware-confirmed', stderr.getvalue())
+
+    def test_all_selects_cells_only_for_read_and_write(self):
+        shared = ['--port', 'COM7']
+        for argv, bit in ((['--hardware-confirmed', '--all', 'read'], None),
+                          (['write', '--all', '--hardware-confirmed', '1'], 1)):
+            args = parse_args([*shared, *argv])
+            self.assertTrue(args.all)
+            self.assertIsNone(args.cell)
+            self.assertEqual(getattr(args, 'bit', None), bit)
+        args = parse_args([*shared, 'write', '11', '--hardware-confirmed', '0'])
+        self.assertEqual((args.cell, args.bit, args.all), (11, 0, False))
+
+        for argv in (['--all', '11', 'read'], ['--all', '11', '1', 'write'],
+                     ['--all', 'write'], ['--all', '11', '1', 'run']):
+            with self.subTest(argv=argv), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                parse_args([*shared, '--hardware-confirmed', *argv])
+
+    def test_all_runs_in_address_order_with_one_second_between_commands(self):
+        address_map = Path(__file__).resolve().parents[1] / 'FPGA-instruction' / 'cell_address_map.csv'
+        with address_map.open(encoding='utf-8-sig', newline='') as file:
+            mapping = sorted(csv.DictReader(file), key=lambda row: int(row['addr_decimal']))
+        cells = [int(row['cell_id']) for row in mapping]
+
+        for operation, op, bit, fail_at in (('read', READ, [], None), ('write', WRITE, ['1'], None),
+                                             ('read', READ, [], 2)):
+            with self.subTest(operation=operation, fail_at=fail_at), tempfile.TemporaryDirectory() as folder:
+                clock = SimpleNamespace(now=0.0)
+
+                def advance(seconds):
+                    clock.now += seconds
+
+                class FakeSerial:
+                    def __init__(self):
+                        self.pending = bytearray()
+                        self.sequence = 0
+                        self.commands = []
+                        self.operations = []
+
+                    @property
+                    def in_waiting(self):
+                        return len(self.pending)
+
+                    def read(self, size):
+                        advance(0.01)
+                        data = bytes(self.pending[:size])
+                        del self.pending[:size]
+                        return data
+
+                    def write(self, data):
+                        packet, = Decoder().feed(data)
+                        command = packet.payload[0]
+                        self.commands.append(command)
+                        ack = struct.pack('<6B5I3Q', command, 0, 1, 0, 1, 0, CLK_HZ, 50_000_000,
+                                          1_000_000, 0, 0, 0, 0, 0) + Config().pack()
+                        self.pending.extend(frame(ACK, packet.sequence, ack))
+                        if command not in (READ, WRITE):
+                            return
+                        reason = 2 if len(self.operations) == fail_at else 0
+                        self.operations.append((packet.payload[1:], clock.now))
+                        count = int(command == READ and reason == 0)
+                        if count:
+                            result = struct.pack('<BBH4QHHIIHHH', packet.payload[1], 0, 6,
+                                                 0, 0, 100, 96, 1, 6, 0, 0, 2048, 2100, 2100)
+                            self.pending.extend(frame(RESULT, self.sequence, result))
+                            self.sequence += 1
+                        self.pending.extend(frame(DONE, self.sequence, struct.pack('<BQQII', reason, 200, count, 0, 0)))
+                        self.sequence += 1
+
+                port = FakeSerial()
+                serial = SimpleNamespace(Serial=lambda *args, **kwargs: nullcontext(port))
+                time_mock = SimpleNamespace(monotonic=lambda: clock.now, sleep=Mock(side_effect=advance))
+                output = io.StringIO()
+                with (patch.dict(sys.modules, {'serial': serial}), patch('edram_uart.time', time_mock),
+                      redirect_stdout(output)):
+                    code = main(['--port', 'SIM', '--hardware-confirmed', '--capture-root', folder,
+                                 '--all', *bit, operation])
+                expected = cells if fail_at is None else cells[:fail_at + 1]
+                self.assertEqual(code, int(fail_at is not None))
+                self.assertEqual(port.commands, [STATUS, CONFIG, ARM, *([op] * len(expected)), STATUS])
+                write_data = bytes(map(int, bit))
+                self.assertEqual([payload for payload, _ in port.operations],
+                                 [bytes([cell]) + write_data for cell in expected])
+                starts = [start for _, start in port.operations]
+                for previous, current in zip(starts, starts[1:]):
+                    self.assertAlmostEqual(current - previous, 1)
+                self.assertEqual(time_mock.sleep.call_count, len(expected) - 1)
+                action = 'reading' if op == READ else 'writing'
+                lines = output.getvalue().splitlines()
+                self.assertEqual(lines[:-1], [f'{action} cell {cell} (address {address})'
+                                              for address, cell in enumerate(expected)])
+                self.assertTrue(lines[-1].startswith('Saved '))
+
+                capture, = Path(folder).iterdir()
+                metadata = json.loads((capture / 'metadata.json').read_text(encoding='utf-8'))
+                self.assertEqual([(entry['address'], entry['cell_id']) for entry in metadata['operations']],
+                                 list(enumerate(expected)))
+                self.assertEqual(metadata['operations'][-1]['done']['reason'], 2 if fail_at is not None else 0)
+                result_cells = cells[:fail_at] if op == READ else []
+                self.assertEqual((metadata['rows'], metadata['event_gaps'], metadata['pulse_gaps']),
+                                 (len(result_cells), 0, 0))
+                for name in ('results.csv', 'waveforms.csv'):
+                    with (capture / name).open(encoding='utf-8', newline='') as file:
+                        reader = csv.DictReader(file)
+                        self.assertEqual(reader.fieldnames[:2], ['cell_pa', 'cell_id'])
+                        self.assertEqual([(int(row['cell_pa']), int(row['cell_id'])) for row in reader],
+                                         list(enumerate(result_cells)))
 
 
 class ProtocolTests(unittest.TestCase):
@@ -61,6 +201,7 @@ class ProtocolTests(unittest.TestCase):
             c.close()
             with (Path(tmp) / 'results.csv').open() as f:
                 row = next(csv.DictReader(f))
+            self.assertEqual(row['cell_pa'], '11')
             self.assertEqual(row['valid'], '0')
             self.assertEqual(row['decision'], '')
             self.assertEqual(row['current_uA'], '')

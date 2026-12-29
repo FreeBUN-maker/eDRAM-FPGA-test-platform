@@ -195,27 +195,38 @@ python -m venv .venv
 
 ## 5. 发送测试命令
 
+可以先填写所有选项，再填写操作所需的 `cell`、`bit`，最后填写操作名。用 `python pc/edram_uart.py --help run` 查看某个操作支持的选项。原有顺序仍可使用。
+
 确认实物接线和模拟波形后，分别写 1、写 0 或单次读：
 
 ```powershell
-python pc/edram_uart.py --port COM7 write 0 1 --hardware-confirmed
-python pc/edram_uart.py --port COM7 read 0 --hardware-confirmed
-python pc/edram_uart.py --port COM7 write 11 0 --hardware-confirmed
-python pc/edram_uart.py --port COM7 read 11 --hardware-confirmed
+python pc/edram_uart.py --port COM7 --hardware-confirmed 0 1 write
+python pc/edram_uart.py --port COM7 --hardware-confirmed 0 read
+python pc/edram_uart.py --port COM7 --hardware-confirmed 11 0 write
+python pc/edram_uart.py --port COM7 --hardware-confirmed 11 read
 ```
 
 每次 write/read/run 会先提交并验证计时配置，再 ARM，再执行；CONFIG 会清除之前的 armed 状态。`--hardware-confirmed` 是操作者对硬件实测前提的明确确认，不是软件对模拟波形的认证。未上电稳定会返回 `NOT_READY`，未 arm 会返回 `NOT_ARMED`。
 
+给 `read` 或 `write` 加 `--all` 时，省略 `cell` 参数。`write --all` 仍需指定写入值，32 个 cell 都写同一个 bit。
+
+```powershell
+python pc/edram_uart.py --port COM7 --hardware-confirmed --capture-root "captures/exp01" --all read
+python pc/edram_uart.py --port COM7 --hardware-confirmed --capture-root "captures/exp01" --all 1 write
+```
+
+批量操作按硬件地址 0 至 31 发送，对应 cell 11 至 0、再到 12 至 31。相邻命令的发送时间间隔为 1 秒，且收到上一个操作的 DONE 后才会继续。每个 cell 开始时，终端会输出一行操作、cell 编号和硬件地址。每批共用一个捕获目录，`metadata.json` 的 `operations` 逐项记录地址、cell、ACK 和 DONE。发生错误或按 Ctrl+C 时停止批次，已采集的记录会保存。
+
 对单元 0 写 1 后，不再重写，以 1 ms 周期读 120 s：
 
 ```powershell
-python pc/edram_uart.py --port COM7 run 0 1 --hardware-confirmed --seconds 120 --period-us 1000 --raw-every 100 --out captures/cell0_one_120s
+python pc/edram_uart.py --port COM7 --hardware-confirmed --seconds 120 --period-us 1000 --raw-every 100 --out captures/cell0_one_120s 0 1 run
 ```
 
 写 0 对照实验独立执行：
 
 ```powershell
-python pc/edram_uart.py --port COM7 run 0 0 --hardware-confirmed --seconds 120 --period-us 1000 --raw-every 100 --out captures/cell0_zero_120s
+python pc/edram_uart.py --port COM7 --hardware-confirmed --seconds 120 --period-us 1000 --raw-every 100 --out captures/cell0_zero_120s 0 0 run
 ```
 
 `run` 在写入释放结束时记录 `write_end`，实验结束目标为 `write_end + duration_ticks`。首次读发生在建立/基线等待之后，后续 pulse 按绝对时间加 period 调度；结束目标之后不再发新读脉冲。它测量的是这一重复读取条件下的保持/读扰动表现。
@@ -223,8 +234,8 @@ python pc/edram_uart.py --port COM7 run 0 0 --hardware-confirmed --seconds 120 -
 指定配置文件：
 
 ```powershell
-python pc/edram_uart.py --port COM7 configure --config pc/config.example.json
-python pc/edram_uart.py --port COM7 run 12 1 --hardware-confirmed --config pc/config.example.json --seconds 120
+python pc/edram_uart.py --port COM7 --config pc/config.example.json configure
+python pc/edram_uart.py --port COM7 --hardware-confirmed --config pc/config.example.json --seconds 120 12 1 run
 ```
 
 未给出的 JSON 字段使用默认值；可只写需要覆盖的字段。命令行 `--seconds`、`--period-us`、`--raw-every` 优先于 JSON。全部时间计数为控制时钟周期，1 tick=10 ns；一个 ADC 采样间隔=2 ticks。
@@ -244,22 +255,29 @@ python pc/edram_uart.py --port COM7 disarm
 
 ## 6. 结果文件与判读
 
-`--out` 目录必须不存在，避免覆盖已有实验。不指定时保存到 `captures/时间戳/`。每次产生：
+`write`、`read` 和 `run` 支持 `--capture-root`。可以先创建实验根目录并存放硬件配置记录，再让多条测试命令共用这个根目录。每次执行都会创建一个独立的 `YYYYMMDD_HHMMSS_ffffff` 子目录。
 
-- `results.csv`：每次读一行，含 cell、写 bit、64 位 pulse_id、相对写入时间、baseline/pulse/delta、OTR、有效标志、FIFO 溢出及漏脉冲计数。
-- `waveforms.csv`：抽取的原始窗口，含每点 aperture_tick、12 位 ADC 码、OTR。
+```powershell
+python pc/edram_uart.py --port COM7 --hardware-confirmed --capture-root "captures/exp01" 0 1 run
+python pc/edram_uart.py --port COM7 --hardware-confirmed --capture-root "captures/exp01" 0 0 run
+```
+
+`--out` 可直接指定单次测试的输出目录，该目录必须尚未创建。两个输出参数只能选一个，都省略时保存到 `captures/时间戳/`。每次测试的输出文件包括：
+
+- `results.csv`：每次读一行，前两列为硬件地址 `cell_pa` 和单元编号 `cell_id`，随后是写 bit、64 位 pulse_id、相对写入时间、baseline/pulse/delta、OTR、有效标志、FIFO 溢出及漏脉冲计数。
+- `waveforms.csv`：抽取的原始窗口，前两列同样为 `cell_pa` 和 `cell_id`，并记录每点的 aperture_tick、12 位 ADC 码、OTR。
 - `uart_rx.bin`：收到的原始串口字节，含 ACK/RESULT/DONE，可用 `pc/protocol.py` 的 Decoder 离线重解。
 - `metadata.json`：操作参数、配置 ACK、时钟/串口频率、最后状态、结束原因、CRC 错误和丢帧计数；异常退出也尽量保存。
 
 `baseline_code` 是脉冲前最后一个样本；`pulse_code` 是命令 READ 有效窗口内，相对 baseline 绝对偏差最大的样本。当前统计是初始测量方式，模拟响应存在延迟时，应先用原始窗口确认峰值位置，必要时扩展/调整统计窗口。保留的尾部原始点可用于离线计算 mean/area 等。ADC 数据是 offset binary，不能无依据把 `code>2048` 判为存储 1。
 
-窗口任一点 OTR 会使该行无效，`current_uA` 和 `decision` 留空。缺少有效基线/脉冲样本同样无效。若尚未对同一单元写入，或之前操作异常退出，`write_bit`、`t_since_write_s` 留空；软件不会伪造器件内容。
+窗口任一点 OTR 会使该行无效，`current_uA` 和 `decision` 留空。缺少有效基线/脉冲样本同样无效。固件只记录最近一次成功写入的单元。读取其他单元时，或写入记录因异常退出被清除时，`write_bit`、`t_since_write_s` 留空。
 
 电流标定后可传入带符号的 µA/code 系数和 delta-code 门限，例如将实测参数代入：
 
 ```powershell
 # 0.0651041667 是网表推导的名义系数，20 只是语法演示的门限；正式实验需替换。
-python pc/edram_uart.py --port COM7 run 0 1 --hardware-confirmed --ua-per-code 0.0651041667 --threshold 20 --polarity 1
+python pc/edram_uart.py --port COM7 --hardware-confirmed --ua-per-code 0.0651041667 --threshold 20 --polarity 1 0 1 run
 ```
 
 不提供标定系数/门限时，这两列留空。计算为 `current_uA=delta_code*ua_per_code`，`decision=(polarity*delta_code >= threshold)`。不包含自动迟滞或多次失效确认；失效时刻只能按相邻有效读之间的区间解释。
