@@ -192,6 +192,19 @@ source vivado/build_dupont_5_10cm.tcl
 
 调试版生成在 `build/vivado/edram_bonding_1x32_20mhz_10mhz/top_edram.bit`。标准版的 `EDRAM_VIVADO_CLOCK_PROFILE` 为 `standard`。PC 脚本从 `STATUS` 获取实际控制频率，默认重复间隔和总时长仍为 1 ms 和 120 s。JSON 中显式指定的 `period_ticks`、`duration_ticks` 按原始 tick 使用。降频复测时可省略这两个字段，或用 `--period-us`、`--seconds` 指定物理时间。
 
+### 1 µs 写脉冲调试版
+
+控制时钟 **16 MHz**，ADC 采样时钟 **8 MHz**，UART **1 Mbaud**。默认 WRITE 为 16 个控制周期，即 **1 µs**。READ 为 5 个控制周期，即 **312.5 ns**，接近上一版调试固件的 300 ns。ADC 每 **125 ns** 采样一次，时间戳每个控制 tick 为 **62.5 ns**。WWL 的实际 +3 V 平台以示波器测量为准。
+
+从仓库根目录在 Vivado Tcl Console 执行：
+
+```tcl
+set ::EDRAM_VIVADO_CLOCK_PROFILE write_1us
+source vivado/build_dupont_5_10cm.tcl
+```
+
+生成文件为 `build/vivado/edram_bonding_1x32_16mhz_8mhz_write_1us/top_edram.bit`。下载后用 `status` 核对 `ctrl_hz=16000000`、`adc_hz=8000000` 和 `write_cycles=16`。PC 脚本按板端报告的频率选择各版本的默认脉宽。使用本版默认值时省略 `--config`，或在自定义配置中省略 `write_cycles` 和 `read_cycles`。
+
 ## 4. 安装 PC 工具
 
 建议 Python 3.10 或更新版本。以下命令在仓库根目录的 PowerShell 运行：
@@ -251,11 +264,11 @@ python pc/edram_uart.py --port COM7 --config pc/config.example.json configure
 python pc/edram_uart.py --port COM7 --hardware-confirmed --config pc/config.example.json --seconds 120 12 1 run
 ```
 
-未给出的 JSON 字段使用默认值；可只写需要覆盖的字段。命令行 `--seconds`、`--period-us`、`--raw-every` 优先于 JSON。全部时间计数为控制时钟周期，标准版每 tick 为 10 ns，降频版每 tick 为 50 ns。一个 ADC 采样间隔为 2 ticks。
+未给出的 JSON 字段使用默认值；可只写需要覆盖的字段。命令行 `--seconds`、`--period-us`、`--raw-every` 优先于 JSON。全部时间计数为控制时钟周期，标准版、300 ns 调试版和 1 µs 写脉冲调试版的每 tick 分别为 10 ns、50 ns、62.5 ns。一个 ADC 采样间隔为 2 ticks。
 
-主要配置及默认值：WRITE/READ 各 6 cycles（标准版 60 ns，降频版 300 ns），隔离/地址/接零各 20，写数据建立/保持/主动回零各 50，读基线 40，读恢复 80，脉冲前 4 点、从脉冲开始及之后 12 点，每 100 次读保留一组原始窗口（pulse 0 始终保留，`raw_every=0` 则全部关闭）。完整字段见 [config.example.json](pc/config.example.json)。原始窗口从 `pulse_tick - 2*pre_samples` 起，到 `pulse_tick + 2*post_samples` 前结束。
+主要配置及默认值：标准版 WRITE/READ 各 6 cycles（60 ns），300 ns 调试版各 6 cycles，1 µs 写脉冲调试版 WRITE/READ 分别为 16/5 cycles，隔离/地址/接零各 20，写数据建立/保持/主动回零各 50，读基线 40，读恢复 80，脉冲前 4 点、从脉冲开始及之后 12 点，每 100 次读保留一组原始窗口（pulse 0 始终保留，`raw_every=0` 则全部关闭）。完整字段见 [config.example.json](pc/config.example.json)。原始窗口从 `pulse_tick - 2*pre_samples` 起，到 `pulse_tick + 2*post_samples` 前结束。
 
-PC/FPGA 均拒绝零时长、WRITE/READ ≥8 cycles、超过 32 点窗口、建立/恢复时间不足、周期不足 2000 ticks（20 µs）或不足以容纳采集窗口、持续时间小于周期等配置。周期可设得比串口承载能力更快，但这会触发 FIFO 满并停止，不能用来获得无损高速记录。
+PC/FPGA 均拒绝零时长、超过对应版本的 WRITE 上限（前两版 7 cycles，1 µs 写脉冲调试版 16 cycles）或 READ 上限（7 cycles）、超过 32 点窗口、建立/恢复时间不足、周期不足 2000 ticks 或不足以容纳采集窗口、持续时间小于周期等配置。周期可设得比串口承载能力更快，但这会触发 FIFO 满并停止，不能用来获得无损高速记录。
 
 中止与复位：
 

@@ -49,7 +49,7 @@ module tb_seq;
         if(pcb_write) high_cycles=high_cycles+1;
         if(pcb_addr!==cell_to_addr(5'(cell_index)) || pcb_data!==1'(cell_index%2)) $fatal(1,"mapping/data");
       end
-      if(high_cycles!=6) $fatal(1,"off-by-one write %0d",high_cycles);
+      if(high_cycles!=DEFAULT_WRITE_CYCLES) $fatal(1,"off-by-one write %0d",high_cycles);
       wait(done); @(negedge clk); check_idle();
     end
     // Abort at every active sequencer state, preserving data during exit hold.

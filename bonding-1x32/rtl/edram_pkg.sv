@@ -1,12 +1,17 @@
 `default_nettype none
 package edram_pkg;
   // Keep the control-to-ADC clock ratio at 2:1 for aperture tags.
-  localparam int CLK_HZ =
+  `ifdef EDRAM_WRITE_1US
+    localparam int CLK_HZ=16_000_000;
+    localparam int DEFAULT_WRITE_CYCLES=16, DEFAULT_READ_CYCLES=5, MAX_WRITE_CYCLES=16;
+  `else
     `ifdef EDRAM_SLOW_R2W
-      20_000_000;
+      localparam int CLK_HZ=20_000_000;
     `else
-      100_000_000;
+      localparam int CLK_HZ=100_000_000;
     `endif
+    localparam int DEFAULT_WRITE_CYCLES=6, DEFAULT_READ_CYCLES=6, MAX_WRITE_CYCLES=7;
+  `endif
   localparam int ADC_HZ=CLK_HZ/2, BAUD=1_000_000;
   localparam int MAX_PAYLOAD=120, CFG_BYTES=42;
   localparam logic [7:0] CMD=8'h10, ACK=8'h11, RESULT=8'h20, DONE=8'h21;
@@ -24,7 +29,7 @@ package edram_pkg;
   } config_t;
   function automatic config_t defaults();
     config_t c;
-    c.write_cycles=6; c.read_cycles=6; c.isolate_cycles=20;
+    c.write_cycles=16'(DEFAULT_WRITE_CYCLES); c.read_cycles=16'(DEFAULT_READ_CYCLES); c.isolate_cycles=20;
     c.addr_cycles=20; c.connect_cycles=20; c.setup_cycles=50;
     c.hold_cycles=50; c.zero_cycles=50; c.baseline_cycles=40;
     c.recover_cycles=80; c.pre_samples=4; c.post_samples=12;
@@ -32,7 +37,7 @@ package edram_pkg;
     c.raw_every=100; return c;
   endfunction
   function automatic logic valid_config(input config_t c);
-    return c.write_cycles>=1 && c.write_cycles<8 && c.read_cycles>=1 &&
+    return c.write_cycles>=1 && c.write_cycles<=16'(MAX_WRITE_CYCLES) && c.read_cycles>=1 &&
       c.read_cycles<8 && c.isolate_cycles>0 && c.addr_cycles>0 &&
       c.connect_cycles>0 && c.setup_cycles>0 && c.hold_cycles>0 &&
       c.zero_cycles>0 && c.pre_samples>=2 && c.pre_samples<=8 &&

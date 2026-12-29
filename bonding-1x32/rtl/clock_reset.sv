@@ -7,12 +7,14 @@ module reset_sync(input wire clk, async_ok, output wire rst_n);
 endmodule
 module clock_reset(input wire sys_clk_p,sys_clk_n,rst_n,
   output wire clk_ctrl,clk_adc,rst_ctrl_n,rst_adc_n,adc_clk_out);
-  localparam int MMCM_VCO_HZ=1_000_000_000; // 200 MHz board input multiplied by 5.
+  // Use integer output dividers for both clocks in every build profile.
+  localparam int MMCM_MULT=edram_pkg::CLK_HZ==16_000_000 ? 4 : 5;
+  localparam int MMCM_VCO_HZ=200_000_000*MMCM_MULT;
   localparam real CTRL_DIVIDE=real'(MMCM_VCO_HZ)/edram_pkg::CLK_HZ;
   localparam int ADC_DIVIDE=MMCM_VCO_HZ/edram_pkg::ADC_HZ;
   wire clk_in,fb,fb_buf,ctrl_raw,adc_raw,locked;
   IBUFDS u_input(.I(sys_clk_p),.IB(sys_clk_n),.O(clk_in));
-  MMCME4_BASE #(.CLKIN1_PERIOD(5.0),.DIVCLK_DIVIDE(1),.CLKFBOUT_MULT_F(5.0),
+  MMCME4_BASE #(.CLKIN1_PERIOD(5.0),.DIVCLK_DIVIDE(1),.CLKFBOUT_MULT_F(real'(MMCM_MULT)),
     .CLKOUT0_DIVIDE_F(CTRL_DIVIDE),.CLKOUT1_DIVIDE(ADC_DIVIDE),.STARTUP_WAIT("FALSE")) u_mmcm (
     .CLKIN1(clk_in),.CLKFBIN(fb_buf),.RST(!rst_n),.PWRDWN(1'b0),
     .CLKFBOUT(fb),.CLKFBOUTB(),.CLKOUT0(ctrl_raw),.CLKOUT0B(),

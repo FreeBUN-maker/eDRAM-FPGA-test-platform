@@ -295,7 +295,7 @@ def main(argv=None):
                     raise ValueError('expected a 2:1 FPGA control-to-ADC clock ratio')
                 if capture:
                     capture.ctrl_hz = ctrl_hz
-                defaults = Config(period_ticks=round(ctrl_hz / 1000), duration_ticks=ctrl_hz * 120)
+                defaults = Config.for_clock(ctrl_hz)
                 cfg = Config(**(asdict(defaults) | overrides))
                 if a.seconds is not None:
                     cfg.duration_ticks = round(a.seconds * ctrl_hz)
@@ -303,7 +303,7 @@ def main(argv=None):
                     cfg.period_ticks = round(a.period_us * ctrl_hz / 1e6)
                 if a.raw_every is not None:
                     cfg.raw_every = a.raw_every
-                metadata['configured_status'] = link.command(CONFIG, cfg.pack())
+                metadata['configured_status'] = link.command(CONFIG, cfg.pack(ctrl_hz=ctrl_hz))
             if experiment or a.command == 'arm':
                 metadata['armed_status'] = link.command(ARM, b'ARM1')
             if experiment:

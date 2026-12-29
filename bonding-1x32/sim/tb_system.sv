@@ -48,11 +48,11 @@ module tb_system #(parameter int ADC_DELAY_PS=4200);
     if(pcb_write) write_ticks=write_ticks+1;
     if(!pcb_read_n) read_ticks=read_ticks+1;
     if(old_w && !pcb_write) begin
-      if(write_ticks!=6) $fatal(1,"write width %d",write_ticks);
+      if(write_ticks!=DEFAULT_WRITE_CYCLES) $fatal(1,"write width %d",write_ticks);
       write_ticks=0; write_pulses=write_pulses+1;
     end
     if(old_r && pcb_read_n) begin
-      if(read_ticks!=6) $fatal(1,"read width %d",read_ticks);
+      if(read_ticks!=DEFAULT_READ_CYCLES) $fatal(1,"read width %d",read_ticks);
       read_ticks=0; read_pulses=read_pulses+1;
     end
     old_w=pcb_write; old_r=!pcb_read_n;
@@ -93,7 +93,7 @@ module tb_system #(parameter int ADC_DELAY_PS=4200);
     c=defaults(); c.period_ticks=200_000; c.duration_ticks=600_000; c.raw_every=1;
     p=0; p[7:0]=CONFIG; p[8+:336]=c;
     command(43,p);
-    c.write_cycles=8; p[8+:336]=c; command(43,p); // invalid cycle count
+    c.write_cycles=16'(MAX_WRITE_CYCLES+1); p[8+:336]=c; command(43,p); // invalid cycle count
     p=0; p[7:0]=ARM; p[8+:32]=32'h314d5241; command(5,p);
     command(3,960'h010004); // write1
     command(2,960'h0005); // read0

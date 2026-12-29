@@ -72,6 +72,7 @@ class CliTests(unittest.TestCase):
         for operation, op, bit, fail_at, ctrl_hz in (
             ('read', READ, [], None, CLK_HZ), ('write', WRITE, ['1'], None, CLK_HZ),
             ('read', READ, [], 2, 20_000_000),
+            ('read', READ, [], 2, LONG_WRITE_CLK_HZ),
         ):
             with self.subTest(operation=operation, fail_at=fail_at), tempfile.TemporaryDirectory() as folder:
                 clock = SimpleNamespace(now=0.0)
@@ -132,6 +133,8 @@ class CliTests(unittest.TestCase):
                 self.assertEqual(port.commands, [STATUS, CONFIG, ARM, *([op] * len(expected)), STATUS])
                 self.assertEqual(port.config.period_ticks, ctrl_hz // 1000)
                 self.assertEqual(port.config.duration_ticks, ctrl_hz * 120)
+                expected_widths = (16, 5) if ctrl_hz == LONG_WRITE_CLK_HZ else (6, 6)
+                self.assertEqual((port.config.write_cycles, port.config.read_cycles), expected_widths)
                 write_data = bytes(map(int, bit))
                 self.assertEqual([payload for payload, _ in port.operations],
                                  [bytes([cell]) + write_data for cell in expected])
@@ -179,6 +182,15 @@ class ProtocolTests(unittest.TestCase):
                            ('duration_ticks', 2**63), ('post_samples', 30)):
             with self.subTest(key=key, value=value), self.assertRaises(ValueError):
                 Config(**(asdict(cfg) | {key: value})).pack()
+
+    def test_one_microsecond_write_width_is_profile_specific(self):
+        cfg = Config.for_clock(LONG_WRITE_CLK_HZ)
+        self.assertEqual(Config.unpack(cfg.pack(ctrl_hz=LONG_WRITE_CLK_HZ)), cfg)
+        with self.assertRaises(ValueError):
+            cfg.pack(ctrl_hz=20_000_000)
+        cfg.write_cycles = 17
+        with self.assertRaises(ValueError):
+            cfg.pack(ctrl_hz=LONG_WRITE_CLK_HZ)
 
     def test_stream_crc_noise_resync(self):
         good = frame(RESULT, 52, b'\xa5\x5ahello')

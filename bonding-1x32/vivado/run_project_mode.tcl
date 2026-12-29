@@ -38,7 +38,11 @@ namespace eval edram_project {
         set clock_defines {EDRAM_SLOW_R2W}
         append default_dir _20mhz_10mhz
       }
-      default {error "Unknown CLOCK_PROFILE: $profile (expected standard or slow)"}
+      write_1us {
+        set clock_defines {EDRAM_WRITE_1US}
+        append default_dir _16mhz_8mhz_write_1us
+      }
+      default {error "Unknown CLOCK_PROFILE: $profile (expected standard, slow, or write_1us)"}
     }
     set dir [file normalize [file join $root [option PROJECT_DIR $default_dir]]]
     # Recreate is restricted to descendants of this repository's build/ directory.
@@ -96,7 +100,7 @@ namespace eval edram_project {
     foreach fileset {sources_1 sim_1} {
       set fs [get_filesets $fileset]
       set defines [get_property verilog_define $fs]
-      set defines [lsearch -all -inline -not -exact $defines EDRAM_SLOW_R2W]
+      set defines [lsearch -all -inline -not -regexp $defines {^(EDRAM_SLOW_R2W|EDRAM_WRITE_1US)(=.*)?$}]
       set_property verilog_define [concat $defines $clock_defines] $fs
     }
     if {"sources" in $stages} {

@@ -6,6 +6,7 @@ SYNC = b'\xa5\x5a'
 CMD, ACK, RESULT, DONE = 0x10, 0x11, 0x20, 0x21
 PING, STATUS, CONFIG, ARM, WRITE, READ, RUN, ABORT, DISARM = range(9)
 CLK_HZ = 100_000_000
+LONG_WRITE_CLK_HZ = 16_000_000
 MAX_PAYLOAD = 120
 STATUS_NAMES = ('OK', 'BAD_LEN', 'BAD_CRC', 'BAD_OP', 'BAD_ARG', 'BUSY', 'NOT_ARMED', 'NOT_READY')
 
@@ -91,14 +92,22 @@ class Config:
 
     FORMAT = '<12HQQH'
 
-    def validate(self):
+    @classmethod
+    def for_clock(cls, ctrl_hz: int):
+        cfg = cls(period_ticks=round(ctrl_hz / 1000), duration_ticks=ctrl_hz * 120)
+        if ctrl_hz == LONG_WRITE_CLK_HZ:
+            cfg.write_cycles, cfg.read_cycles = 16, 5
+        return cfg
+
+    def validate(self, *, ctrl_hz: int = CLK_HZ):
         vals = list(asdict(self).values())
         if any(not isinstance(x, int) for x in vals):
             raise ValueError('all timing values must be integers')
         if any(not 0 <= x <= 65535 for x in vals[:12] + vals[14:]):
             raise ValueError('cycle/sample counts must fit uint16')
-        if not (1 <= self.write_cycles < 8 and 1 <= self.read_cycles < 8):
-            raise ValueError('WRITE/READ widths must be 1..7 cycles (<80 ns)')
+        max_write = 16 if ctrl_hz == LONG_WRITE_CLK_HZ else 7
+        if not (1 <= self.write_cycles <= max_write and 1 <= self.read_cycles <= 7):
+            raise ValueError(f'WRITE width must be 1..{max_write} cycles and READ width 1..7 cycles')
         if any(x == 0 for x in vals[2:10]):
             raise ValueError('state durations must be nonzero')
         if not (2 <= self.pre_samples <= 8 and 4 <= self.post_samples <= 24 and self.pre_samples + self.post_samples <= 32):
@@ -110,8 +119,8 @@ class Config:
         if not self.period_ticks <= self.duration_ticks < 2**63:
             raise ValueError('duration must be >= period and <2**63 ticks')
 
-    def pack(self) -> bytes:
-        self.validate()
+    def pack(self, *, ctrl_hz: int = CLK_HZ) -> bytes:
+        self.validate(ctrl_hz=ctrl_hz)
         return struct.pack(self.FORMAT, *asdict(self).values())
 
     @classmethod
