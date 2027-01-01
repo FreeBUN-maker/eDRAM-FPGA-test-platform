@@ -1,5 +1,4 @@
 build/
-captures/
 __pycache__/
 *.pyc
 .venv/
